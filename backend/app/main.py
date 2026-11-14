@@ -22,13 +22,19 @@ app.add_middleware(
 
 # Health Check Endpoint
 @app.get("/health", tags=["Health"])
-async def health_check():
+def health_check():
     return {
         "status": "online",
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "environment": settings.NEXUS_ENV,
+        "ai_provider": settings.AI_PROVIDER,
         "decision_engine": settings.DECISION_ENGINE,
+        "api_keys_present": {
+            "gemini": bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip()),
+            "typesafe": bool(settings.TYPESAFE_API_KEY and settings.TYPESAFE_API_KEY.strip()),
+            "openai": bool(settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip()),
+        },
     }
 
 # Mount API v1

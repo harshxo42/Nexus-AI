@@ -22,7 +22,7 @@ class SearchMemoryRequest(BaseModel):
     limit: int = 5
 
 @router.post("/index")
-async def index_webpage(req: IndexPageRequest):
+def index_webpage(req: IndexPageRequest):
     chunks = chunker.split_text(req.cleanedText, metadata={"title": req.title, "url": req.url, "domain": req.domain})
     texts = [c["content"] for c in chunks]
     vectors = embedding_provider.embed_documents(texts)
@@ -38,12 +38,14 @@ async def index_webpage(req: IndexPageRequest):
         "title": req.title,
         "chunks_indexed": indexed_count,
         "total_memory_chunks": len(MEMORY_CHUNKS),
+        "embedding_provider": "deterministic_mock",
+        "notice": "[LOCAL DEVELOPMENT MOCK] Indexed using deterministic token-hash vectors for structural pipeline verification.",
     }
 
 @router.post("/search")
-async def search_memory(req: SearchMemoryRequest):
+def search_memory(req: SearchMemoryRequest):
     if not MEMORY_CHUNKS:
-        return {"query": req.query, "results": []}
+        return {"query": req.query, "results": [], "embedding_provider": "deterministic_mock"}
 
     query_vec = embedding_provider.embed_query(req.query)
     scored_results = []
@@ -61,4 +63,6 @@ async def search_memory(req: SearchMemoryRequest):
     return {
         "query": req.query,
         "results": scored_results[: req.limit],
+        "embedding_provider": "deterministic_mock",
+        "notice": "[LOCAL DEVELOPMENT MOCK] Ranked by mock hash cosine similarity. Semantic ranking requires configured embedding model.",
     }

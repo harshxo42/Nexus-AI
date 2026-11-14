@@ -86,9 +86,25 @@ function indexInteractiveElements(): InteractiveElement[] {
 
     if (!isVisible) continue;
 
-    // Security Gatekeeper: Never touch sensitive inputs
-    const inputType = node.getAttribute('type')?.toLowerCase();
-    if (inputType === 'password' || node.getAttribute('autocomplete')?.includes('password')) {
+    // Security Gatekeeper: Never index or touch sensitive inputs (passwords, credit cards, SSNs, secrets)
+    const inputType = (node.getAttribute('type') || '').toLowerCase();
+    const sensitiveTokens = ['password', 'card', 'cvv', 'cvc', 'ssn', 'secret', 'token', 'passcode'];
+    const nameAttr = (node.getAttribute('name') || '').toLowerCase();
+    const autocompleteAttr = (node.getAttribute('autocomplete') || '').toLowerCase();
+    const idAttr = (node.getAttribute('id') || '').toLowerCase();
+    const ariaLabel = (node.getAttribute('aria-label') || '').toLowerCase();
+
+    const isSensitive =
+      inputType === 'password' ||
+      sensitiveTokens.some(
+        (t) =>
+          autocompleteAttr.includes(t) ||
+          nameAttr.includes(t) ||
+          idAttr.includes(t) ||
+          ariaLabel.includes(t)
+      );
+
+    if (isSensitive) {
       continue;
     }
 
@@ -221,6 +237,10 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
 
       case 'NAVIGATE': {
         if (!action.inputValue) throw new Error('Missing URL for NAVIGATE action');
+        const urlLower = action.inputValue.trim().toLowerCase();
+        if (['javascript:', 'data:', 'file:', 'vbscript:'].some((scheme) => urlLower.startsWith(scheme))) {
+          throw new Error(`Security Policy Violation: Blocked navigation to disallowed URI scheme: ${action.inputValue}`);
+        }
         window.location.href = action.inputValue;
         break;
       }

@@ -14,7 +14,7 @@ class TabClusterRequest(BaseModel):
     tabs: List[TabItem]
 
 @router.post("/cluster")
-async def cluster_tabs_by_domain(req: TabClusterRequest):
+def cluster_tabs_by_domain(req: TabClusterRequest):
     clusters: Dict[str, List[Dict[str, Any]]] = {}
 
     for tab in req.tabs:

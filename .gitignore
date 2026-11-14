@@ -23,6 +23,10 @@ dist-ssr/
 .env.*
 !.env.example
 
+# Database files
+*.sqlite
+*.db
+
 # IDE & OS
 .vscode/
 .idea/

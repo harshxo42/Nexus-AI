@@ -12,6 +12,11 @@ class JevDecisionAdapter:
     Production Adapter for TypeSafe AI's 'Jev' System One decision engine.
     Uses 'typesafe-sdk' structured primitives (Choice, Score, Noul) when configured,
     with automatic graceful fallback to the DeterministicMockDecisionAdapter.
+    
+    Verified against typesafe-sdk v0.7.5:
+    - Client: typesafe_sdk.TypeSafeClient(api_key=...)
+    - Endpoint: client.system_one(state=..., questions=...)
+    - Response: typesafe_sdk.SystemOneResponse (choices, nouls, scores, boxes)
     """
 
     def __init__(self, api_key: Optional[str] = None):
@@ -19,27 +24,29 @@ class JevDecisionAdapter:
         self._fallback = DeterministicMockDecisionAdapter()
         self._client = None
 
-        if self.api_key:
+        if self.api_key and self.api_key.strip():
             try:
                 from typesafe_sdk import TypeSafeClient
-                self._client = TypeSafeClient(api_key=self.api_key)
+                self._client = TypeSafeClient(api_key=self.api_key.strip())
                 logger.info("[Nexus AI] TypeSafe AI Jev client initialized successfully.")
             except ImportError:
                 logger.warning(
-                    "[Nexus AI] 'typesafe-sdk' not installed. Falling back to deterministic decision engine. "
+                    "[Nexus AI] 'typesafe-sdk' not installed. Falling back to deterministic mock adapter. "
                     "Install via 'pip install typesafe-sdk'."
                 )
             except Exception as e:
                 logger.error(f"[Nexus AI] Error initializing TypeSafe client: {e}")
         else:
-            logger.info("[Nexus AI] TYPESAFE_API_KEY not configured. Running in deterministic mock adapter mode.")
+            logger.info(
+                "[Nexus AI] TYPESAFE_API_KEY not configured. Running in deterministic mock adapter mode."
+            )
 
     def decide_next_action(self, state: AgentState) -> BrowserAction:
         if not self._client or not state.elements:
             return self._fallback.decide_next_action(state)
 
         try:
-            from typesafe_sdk import Choice, Score, Noul
+            from typesafe_sdk import Choice, Score, Noul, SystemOneResponse
 
             # Prepare structured state snapshot for Jev
             element_criteria = {
@@ -55,7 +62,7 @@ class JevDecisionAdapter:
                 "available_elements_count": len(state.elements),
             }
 
-            response = self._client.system_one(
+            response: SystemOneResponse = self._client.system_one(
                 state=payload,
                 questions={
                     "chosen_element": Choice(
@@ -72,17 +79,27 @@ class JevDecisionAdapter:
                 },
             )
 
-            chosen_id = response.answers.get("chosen_element")
-            is_high_impact = bool(response.answers.get("is_high_impact", False))
+            # Verified typesafe-sdk response fields:
+            # response.choices: Dict[str, ChoiceAnswer] where ans.choice is the criteria key
+            # response.nouls: Dict[str, NoulAnswer] where ans.noul is bool
+            # response.scores: Dict[str, ScoreAnswer]
+            chosen_choice = response.choices.get("chosen_element") if response.choices else None
+            chosen_id = chosen_choice.choice if chosen_choice else None
+            confidence_score = float(chosen_choice.confidence) if (chosen_choice and chosen_choice.confidence is not None) else 0.95
+
+            noul_ans = response.nouls.get("is_high_impact") if response.nouls else None
+            is_high_impact = bool(noul_ans.noul) if noul_ans else False
+
+            action_id = f"jev-act-{int(time.time() * 1000)}"
 
             if chosen_id == "scroll_down" or not chosen_id:
                 return BrowserAction(
-                    actionId=f"jev-act-{int(time.time() * 1000)}",
+                    actionId=action_id,
                     actionType="SCROLL",
                     inputValue="down",
                     reasoning="Jev determined scrolling is required to locate the goal target.",
                     requiresApproval=False,
-                    confidenceScore=0.92,
+                    confidenceScore=confidence_score,
                     impactLevel="read",
                 )
 
@@ -90,16 +107,16 @@ class JevDecisionAdapter:
             action_type = "TYPE" if matched_el.tagName in ["input", "textarea"] else "CLICK"
 
             return BrowserAction(
-                actionId=f"jev-act-{int(time.time() * 1000)}",
+                actionId=action_id,
                 actionType=action_type,
                 targetNexusId=matched_el.nexusId,
                 targetSelector=matched_el.selector,
                 inputValue="Nexus query" if action_type == "TYPE" else None,
                 reasoning=f"Jev System One classifier selected {matched_el.nexusId} ('{matched_el.text}').",
                 requiresApproval=is_high_impact,
-                confidenceScore=0.96,
+                confidenceScore=confidence_score,
                 impactLevel="high" if is_high_impact else "medium",
             )
         except Exception as e:
-            logger.error(f"[Nexus AI] Jev evaluation failed ({e}). Falling back to mock adapter.")
+            logger.error(f"[Nexus AI] Jev evaluation failed ({e}). Falling back to deterministic mock adapter.")
             return self._fallback.decide_next_action(state)

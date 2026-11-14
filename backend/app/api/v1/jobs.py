@@ -11,6 +11,6 @@ class JobAnalysisRequest(BaseModel):
     resumeText: str
 
 @router.post("/analyze")
-async def analyze_job_match(req: JobAnalysisRequest):
+def analyze_job_match(req: JobAnalysisRequest):
     result = matcher.match(req.jobDescription, req.resumeText)
     return result

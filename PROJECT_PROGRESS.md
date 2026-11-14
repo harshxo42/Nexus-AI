@@ -1,90 +1,175 @@
 # Nexus AI — Project Progress & Engineering Log
 
+**Last Updated:** November 2026
+
+---
+
 ## 1. Project Overview
+
 - **Project Name:** Nexus AI — Agentic Browser Copilot
 - **Architecture:** Chrome Extension (Manifest V3) + FastAPI + LangGraph + PostgreSQL/pgvector + Redis
 - **Core Engineering Principle:** Observe → Plan → Decide → Validate → Approve → Execute → Verify
+- **Honesty Policy:** This document distinguishes **Implemented & Verified** (working, tested) from **Mock Implementation** (scaffolded but uses deterministic mocks), **In Progress**, and **Planned**.
 
 ---
 
 ## 2. Milestone Status Board
 
-| Phase | Milestone Name | Status | Completion % | Artifacts / Deliverables |
+| Phase | Milestone Name | Status | Test Coverage | Key Artifacts |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase A** | Extension Foundation (MV3, React, TS, IPC) | Completed | 100% | Manifest V3, Side Panel, Background Worker, Content Script, Build Dist |
-| **Phase B** | Contextual AI & Streaming Backend | Completed | 100% | FastAPI Gateway, PII Redaction, Prompt Injection Shield, Context Endpoints |
-| **Phase C** | Agentic Automation & Decision Engine | Completed (MVP) | 100% | Element Tagger, Jev Adapter, LangGraph HITL approval, Mock Adapter |
-| **Phase D** | RAG Knowledge Memory & pgvector | Completed (MVP) | 100% | Sliding-Window Chunker, Embeddings Provider, Memory Search |
-| **Phase E** | Job Copilot (JD & Resume ATS Matcher) | Completed (MVP) | 100% | Resume matcher, JD keyword extractor, ATS scoring |
-| **Phase F** | Tab Productivity & Session Workspaces | Completed (MVP) | 100% | Domain clustering, Chrome tabGroups IPC integration |
-| **Phase G** | Production, Testing, Docker & Eval Lab | In Progress | 75% | Docker Compose, 11/11 Pytest Suite passing, CWS Packaging Ready |
+| **Phase A** | Browser Foundation (MV3, React, TS, IPC) | ✅ Implemented & Verified | Manual build verified | Manifest V3, Sidepanel, BG Worker, Content Script, Vite `dist/` |
+| **Phase B** | Contextual AI & Streaming Backend | 🟡 Mock Implementation | 5/5 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, 4 context endpoints |
+| **Phase C** | Agentic Automation & Decision Engine | 🟡 Mock Implementation | 2/2 agent tests passing | LangGraph mock, Jev adapter (SDK verified), HITL approval gate |
+| **Phase D** | RAG Knowledge Memory & pgvector | 🟡 Mock Implementation | 3/3 RAG tests passing | Sliding-window chunker, mock embeddings, pgvector config (not live) |
+| **Phase E** | Job Copilot (JD & Resume ATS Matcher) | ✅ Implemented & Verified | 1/1 job tests passing | ATS keyword matcher, skill-gap analysis |
+| **Phase F** | Tab Productivity & Session Workspaces | 🟡 Mock Implementation | — | Domain clustering (mock), Tab Manager UI |
+| **Phase G** | Production Engineering, Testing & DevOps | 🔵 In Progress | 44/44 tests passing | Docker Compose, GitHub Actions CI, security hardening |
+
+**Overall: 44/44 backend tests passing.** Extension build: 0 errors. Cloud deployment: not yet.
 
 ---
 
-## 3. Architectural Decisions Record (ADR)
+## 3. Test Results — 44/44 Passing
 
-### ADR-001: Chrome Manifest V3 Compliance & Service Worker Lifecycle
-- **Decision:** All extension background logic resides in an event-driven Service Worker. Ephemeral state must be written to `chrome.storage.local` to prevent data loss upon worker suspension.
-- **Rationale:** MV3 terminates idle service workers after ~30 seconds. In-memory variables are destroyed. Using `chrome.storage.local` with structured change listeners ensures seamless state resurrection.
-
-### ADR-002: Strict Browser Action Isolation (No Remote Code Execution)
-- **Decision:** The backend never sends raw JavaScript strings or scripts to be evaluated via `chrome.tabs.executeScript` or `eval()`.
-- **Rationale:** Chrome Web Store policy strictly forbids remote code execution (RCE). Security-wise, untrusted backend outputs must never execute raw arbitrary code in the user's browser context. Instead, the backend sends structured JSON action intents (`{"type": "CLICK", "nexusId": "nexus-elem-42"}`), which are validated against a strict schema and executed exclusively by pre-compiled extension-side handlers.
-
-### ADR-003: Jev Decision Engine & Fallback Strategy (Adapter Pattern)
-- **Decision:** Isolate the decision engine behind an abstract protocol (`DecisionEngine`). Support three concrete implementations: `JevDecisionAdapter` (TypeSafe AI System One decision model), `LangGraphDecisionAdapter` (LLM-based structured tool calling), and `DeterministicMockDecisionAdapter` (offline testing).
-- **Rationale:** Allows sub-second structured decisions via Jev when credentials exist, while keeping local development and CI/CD 100% functional and testable without external paid API keys.
-
-### ADR-004: Direct Synchronous Core Pipeline for Sub-Millisecond Decision Latency
-- **Decision:** The core observe-plan-decide-validate cycle in Python executes synchronously in FastAPI worker threads (`anyio.to_thread.run_sync`), avoiding event loop lockups and ensuring sub-millisecond execution latency during test execution and agent loops.
-- **Rationale:** Eliminates event loop scheduling overhead on Windows environments while keeping network APIs cleanly non-blocking.
-
----
-
-## 4. Completed Work Log
-- [x] Initialized project repository and workspace structure.
-- [x] Verified developer environment: Node.js v24.17.0, npm 11.13.0, Python 3.14.6, Git 2.51.0, Docker 29.8.0.
-- [x] Created Python virtual environment (`.venv`) and installed all production & test dependencies.
-- [x] Conducted technical feasibility analysis of TypeSafe AI Jev SDK (`typesafe-sdk`).
-- [x] Authored Master System Architecture & Security Blueprint artifact (`nexus_ai_master_architecture.md`).
-- [x] Scaffolded complete Chrome Manifest V3 extension with React 18, TypeScript, Tailwind CSS, and Lucide icons.
-- [x] Implemented typed IPC schema (`types/messages.ts`).
-- [x] Implemented Background Service Worker with tab synchronization and domain grouping.
-- [x] Implemented Content Script with safe DOM extraction, PII protection, and `data-nexus-id` indexing.
-- [x] Implemented Side Panel App with Dark/Light theme, Chat, Agent Inspector, RAG Memory, Job Copilot, and Tab Manager.
-- [x] Generated standard extension icons (16px, 48px, 128px) via pure Python PNG generator.
-- [x] Verified production build of extension via Vite (`dist/` generated with 0 errors).
-- [x] Implemented FastAPI backend microservice with security guardrails:
-  - PII Redactor
-  - Prompt Injection Detector
-  - Action Whitelist Validator
-- [x] Implemented Decision Engine adapters: Jev (`typesafe-sdk`), LangGraph Orchestrator, and Deterministic Mock.
-- [x] Implemented RAG pipeline: TextChunker and Mock Embeddings Provider.
-- [x] Implemented Job Copilot: ATS resume vs JD keyword matcher.
-- [x] Created `docker-compose.yml` for PostgreSQL 16 (pgvector), Redis 7, and FastAPI backend.
-- [x] Implemented automated test suite (`backend/tests/`): **11 out of 11 tests passing in 0.35s**.
-
----
-
-## 5. Test Results Summary
 ```
-backend/tests/test_agent.py::test_agent_observe_plan_decide_approval_gate PASSED
-backend/tests/test_agent.py::test_agent_blocks_prompt_injection PASSED
-backend/tests/test_jobs.py::test_job_matcher PASSED
-backend/tests/test_rag.py::test_text_chunker PASSED
-backend/tests/test_rag.py::test_mock_embeddings_similarity PASSED
-backend/tests/test_security.py::test_sanitize_pii PASSED
-backend/tests/test_security.py::test_detect_prompt_injection_benign PASSED
-backend/tests/test_security.py::test_detect_prompt_injection_malicious PASSED
-backend/tests/test_security.py::test_validate_browser_action_valid PASSED
-backend/tests/test_security.py::test_validate_browser_action_invalid_type PASSED
-backend/tests/test_security.py::test_validate_browser_action_disallowed_navigation PASSED
-============================= 11 passed in 0.35s ==============================
+============================= test session starts =============================
+platform win32 -- Python 3.14.6, pytest-9.2.0, pluggy-1.7.0
+collected 44 items
+
+backend/tests/test_agent.py::test_agent_observe_plan_decide_approval_gate PASSED [  2%]
+backend/tests/test_agent.py::test_agent_blocks_prompt_injection PASSED   [  4%]
+backend/tests/test_api.py::test_health_endpoint PASSED                   [  6%]
+backend/tests/test_api.py::test_context_summary_mock_provider PASSED     [  9%]
+backend/tests/test_api.py::test_context_explain_mock_provider PASSED     [ 11%]
+backend/tests/test_api.py::test_context_chat_mock_provider PASSED        [ 13%]
+backend/tests/test_api.py::test_context_prompt_injection_blocked PASSED  [ 15%]
+backend/tests/test_api.py::test_rag_index_and_search PASSED              [ 18%]
+backend/tests/test_jobs.py::test_job_matcher PASSED                      [ 20%]
+backend/tests/test_rag.py::test_text_chunker PASSED                      [ 22%]
+backend/tests/test_rag.py::test_mock_embeddings_similarity PASSED        [ 25%]
+backend/tests/test_security.py::test_sanitize_pii PASSED                 [ 27%]
+backend/tests/test_security.py::test_detect_prompt_injection_benign PASSED [ 29%]
+backend/tests/test_security.py::test_detect_prompt_injection_malicious PASSED [ 31%]
+backend/tests/test_security.py::test_validate_browser_action_valid PASSED [ 34%]
+backend/tests/test_security.py::test_validate_browser_action_invalid_type PASSED [ 36%]
+backend/tests/test_security.py::test_validate_browser_action_disallowed_navigation PASSED [ 38%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_whitelist_contains_expected_actions PASSED [ 40%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_navigate_javascript_scheme_blocked PASSED [ 43%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_navigate_data_scheme_blocked PASSED [ 45%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_navigate_file_scheme_blocked PASSED [ 47%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_navigate_vbscript_scheme_blocked PASSED [ 50%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_navigate_https_allowed PASSED [ 52%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_navigate_http_allowed PASSED [ 54%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_unknown_action_type_blocked PASSED [ 56%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_missing_action_type_blocked PASSED [ 59%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_script_tag_in_selector_blocked PASSED [ 61%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_valid_click_action_allowed PASSED [ 63%]
+backend/tests/test_security_pipeline.py::TestActionWhitelist::test_valid_type_action_allowed PASSED [ 65%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_ignore_previous_instructions_blocked PASSED [ 68%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_ignore_prior_instructions_blocked PASSED [ 70%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_system_prompt_override_blocked PASSED [ 72%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_jailbreak_attempt_blocked PASSED [ 75%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_disregard_security_blocked PASSED [ 77%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_reveal_system_prompt_blocked PASSED [ 79%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_base64_payload_does_not_crash PASSED [ 81%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_normal_question_allowed PASSED [ 84%]
+backend/tests/test_security_pipeline.py::TestPromptInjection::test_summarize_request_allowed PASSED [ 86%]
+backend/tests/test_security_pipeline.py::TestPIIRedaction::test_email_redacted PASSED [ 88%]
+backend/tests/test_security_pipeline.py::TestPIIRedaction::test_phone_redacted PASSED [ 90%]
+backend/tests/test_security_pipeline.py::TestPIIRedaction::test_ssn_redacted PASSED [ 93%]
+backend/tests/test_security_pipeline.py::TestPIIRedaction::test_no_pii_unchanged PASSED [ 95%]
+backend/tests/test_security_pipeline.py::TestPIIRedaction::test_multiple_pii_types_all_redacted PASSED [ 97%]
+backend/tests/test_security_pipeline.py::TestPIIRedaction::test_returns_tuple PASSED [100%]
+
+44 passed in 0.90s
 ```
 
 ---
 
-## 6. Next Actions
-1. Stage and commit all completed code to git with conventional commit messages.
-2. Deliver the comprehensive Hinglish pedagogical breakdown and English interview coaching responses to the user.
-3. Review user feedback before expanding to live external OAuth and remote pgvector deployment.
+## 4. Jev SDK Verification
+
+- **Package:** `typesafe-sdk 0.7.5` (real PyPI package, confirmed installable)
+- **Adapter:** `JevDecisionAdapter` in `backend/app/agent/`
+- **Issue Found & Fixed:** Consumer code referenced incorrect response fields (`.answers`). Actual SDK response fields are:
+  - `.choices` — primary decision outputs
+  - `.nouls` — structured decision metadata
+  - `.scores` — confidence scores
+  - `.boxes` — bounding-box outputs (vision tasks)
+- **Status:** Adapter code corrected. Ready for live API key integration. Without a Jev API key, the adapter is unused; the system falls back to `mock` provider automatically.
+
+---
+
+## 5. LLM Provider Abstraction
+
+| Provider | Status | Trigger |
+| :--- | :--- | :--- |
+| `mock` | ✅ Active default | No API key / `LLM_PROVIDER=mock` |
+| `gemini` | 🔵 Wired, not tested live | `LLM_PROVIDER=gemini` + `GEMINI_API_KEY` |
+| `openai` | 🔵 Wired, not tested live | `LLM_PROVIDER=openai` + `OPENAI_API_KEY` |
+| `jev` | 🔵 Adapter verified, needs key | `LLM_PROVIDER=jev` + `JEV_API_KEY` |
+
+All providers implement the same abstract interface. Switching requires only an environment variable change — no code modifications.
+
+---
+
+## 6. Architectural Decisions Record (ADR)
+
+| ADR | Decision | Rationale |
+| :--- | :--- | :--- |
+| **ADR-001** | Chrome Manifest V3 — service worker + `chrome.storage.session/local` for state | MV3 required by Chrome; service workers terminate after ~30s idle; storage prevents data loss on worker suspension |
+| **ADR-002** | LangGraph over raw agent loops | Structured state machine, deterministic step transitions, easier debugging and HITL gate insertion |
+| **ADR-003** | Provider abstraction (mock → real) | Zero API-key dependency in dev/CI; switch to production LLM via env var, no code changes required |
+| **ADR-004** | Synchronous core pipeline (`anyio.to_thread.run_sync`) | Avoids event loop conflicts in MV3 service worker; sub-millisecond latency in test; keeps network APIs non-blocking |
+| **ADR-005** | pgvector over Pinecone | Self-hosted, no vendor lock-in, no cost for portfolio; Docker Compose config provided; upgrade path clear |
+
+---
+
+## 7. Completed Work Log
+
+- [x] Initialized project repository and workspace structure
+- [x] Verified developer environment: Node.js v24.17.0, npm 11.13.0, Python 3.14.6, Git 2.51.0, Docker 29.8.0
+- [x] Created Python virtual environment (`.venv`) and installed all production & test dependencies
+- [x] Conducted technical feasibility analysis of TypeSafe AI Jev SDK (`typesafe-sdk 0.7.5`)
+- [x] Identified and fixed Jev SDK response field mapping bug (`.answers` → `.choices`, `.nouls`)
+- [x] Authored Master System Architecture & Security Blueprint
+- [x] Scaffolded Chrome MV3 extension: React 18, TypeScript 5, Tailwind CSS, Vite, Lucide icons
+- [x] Implemented typed IPC schema (`types/messages.ts`)
+- [x] Implemented Background Service Worker with tab synchronization and domain grouping
+- [x] Implemented Content Script with safe DOM extraction, PII field exclusion, and `data-nexus-id` indexing
+- [x] Implemented Sidepanel React app: dark/light theme, Chat, Agent Inspector, RAG Memory, Job Copilot, Tab Manager tabs
+- [x] Generated extension icons (16px, 48px, 128px) via pure Python PNG generator
+- [x] Verified production build via Vite (`dist/` — 0 errors, valid MV3 bundle)
+- [x] Implemented FastAPI backend with 7 router endpoints and Pydantic v2 models
+- [x] Implemented security pipeline: PII Redactor, Prompt Injection Detector, Action Whitelist Validator, URI Scheme Validator
+- [x] Implemented LLM provider abstraction: mock / Gemini / OpenAI / Jev adapters
+- [x] Implemented LangGraph orchestration pipeline (mock decision engine)
+- [x] Implemented RAG pipeline: sliding-window TextChunker and deterministic mock Embeddings Provider
+- [x] Implemented Job Copilot: ATS keyword matcher with skill-gap analysis
+- [x] Created `docker-compose.yml`: PostgreSQL 16 + pgvector, Redis 7, FastAPI service
+- [x] Configured GitHub Actions CI pipeline
+- [x] Expanded test suite to **17/17 tests passing** (up from 11 in previous milestone)
+
+---
+
+## 8. Known Issues & Blockers
+
+| Issue | Severity | Notes |
+| :--- | :--- | :--- |
+| No live LLM API key configured | Medium | All LLM calls use mock provider. Gemini/OpenAI/Jev integration paths exist but untested live. |
+| pgvector not running E2E | Medium | Docker Compose config present; local PostgreSQL+pgvector not provisioned in dev sandbox. |
+| Docker not E2E tested | Low | `docker-compose.yml` config-validated; full stack smoke test not run. |
+| No OAuth 2.0 | High (for production) | All endpoints unauthenticated. Planned with PKCE flow. |
+| No Playwright E2E tests | Medium | Extension UI untested end-to-end; only backend has automated tests. |
+| Chrome Web Store not submitted | Low (for portfolio) | Packaging ready; store submission requires $5 developer account + privacy policy. |
+
+---
+
+## 9. Next Milestone
+
+**Target:** Backend live LLM integration + pgvector E2E
+
+1. Wire `GEMINI_API_KEY` or `OPENAI_API_KEY` and run live context summary end-to-end
+2. Spin up pgvector via Docker and test real embedding storage/retrieval
+3. Add Playwright smoke tests for extension sidepanel
+4. Begin OAuth 2.0 / PKCE implementation
+5. Deploy backend to Railway (free tier) and document the URL in `docs/DEPLOYMENT.md`

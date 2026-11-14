@@ -17,13 +17,12 @@ class Settings(BaseSettings):
         "chrome-extension://*",
     ]
     
-    # AI Providers
+    # AI Providers & Engines
+    AI_PROVIDER: str = "mock"  # 'mock' | 'gemini' | 'openai'
+    DECISION_ENGINE: str = "mock"  # 'mock' | 'jev' | 'langgraph'
     GEMINI_API_KEY: Optional[str] = None
     TYPESAFE_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
-    
-    # Decision Engine Provider ('jev' | 'langgraph' | 'mock')
-    DECISION_ENGINE: str = "mock"
     
     # PostgreSQL & pgvector
     POSTGRES_USER: str = "nexus_admin"
