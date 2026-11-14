@@ -1,0 +1,62 @@
+version: '3.8'
+
+services:
+  nexus-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: nexus-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nexus_admin
+      POSTGRES_PASSWORD: nexus_secure_pass
+      POSTGRES_DB: nexus_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus_admin -d nexus_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  nexus-redis:
+    image: redis:7-alpine
+    container_name: nexus-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  nexus-backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: nexus-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - POSTGRES_HOST=nexus-postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=nexus_admin
+      - POSTGRES_PASSWORD=nexus_secure_pass
+      - POSTGRES_DB=nexus_db
+      - REDIS_HOST=nexus-redis
+      - REDIS_PORT=6379
+      - NEXUS_ENV=production
+      - DECISION_ENGINE=mock
+    depends_on:
+      nexus-postgres:
+        condition: service_healthy
+      nexus-redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
