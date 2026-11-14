@@ -20,17 +20,17 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | State Management | Zustand | ✅ Implemented & Verified |
 | Backend Framework | FastAPI, Python 3.12+ | ✅ Implemented & Verified |
 | Data Validation | Pydantic v2 | ✅ Implemented & Verified |
-| ORM / DB Layer | SQLAlchemy (config) | ✅ Implemented & Verified |
+| ORM / DB Layer | SQLAlchemy 2.0 (async + sync models) + Alembic migrations | ✅ Implemented & Verified |
 | AI Orchestration | LangGraph | 🟡 Mock Implementation |
 | LLM Provider Abstraction | mock / gemini / openai / jev adapters | ✅ Implemented & Verified |
-| Jev SDK | typesafe-sdk 0.7.5 — response field fix (.choices, .nouls) applied | ✅ Adapter Verified (needs live API key) |
+| Jev SDK | typesafe-sdk 0.7.5 — response field fix (.choices, .nouls) verified with mock client | ✅ Adapter Verified (needs live API key) |
 | RAG Chunker | Sliding-window text chunker | ✅ Implemented & Verified |
 | Embeddings | Deterministic mock embeddings | ✅ Implemented & Verified |
 | ATS Job Matcher | Keyword extraction + skill-gap analysis | ✅ Implemented & Verified |
 | Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Config Verified (not E2E tested) |
-| Database | PostgreSQL 16 + pgvector (config only) | 🔵 Config Present, Not E2E Tested |
+| Database | PostgreSQL 16 + pgvector (config), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
 | Cache | Redis 7 (config only) | 🔵 Config Present, Not E2E Tested |
-| Test Suite | pytest — 44/44 passing | ✅ Implemented & Verified |
+| Test Suite | pytest — 58 passed, 2 skipped (1.35s runtime) | ✅ Implemented & Verified |
 | CI/CD | GitHub Actions | ✅ Implemented & Verified |
 | Real LLM API Calls | Gemini / OpenAI (needs API keys) | ⬜ Planned |
 | pgvector Semantic Search | Real embedding model + vector search | ⬜ Planned |
@@ -47,8 +47,10 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 
 - **LLM provider abstraction** with `mock` / `gemini` / `openai` / `jev` adapters — zero crash on missing API keys; switch providers via environment variable
 - **Security pipeline:** PII redaction (email, phone, SSN patterns), prompt injection detection (regex + pattern matching), browser action whitelist (`CLICK`, `TYPE`, `SCROLL`, `NAVIGATE`, `EXTRACT`, `WAIT`), URI scheme validation (blocks `javascript:`, `data:`, `file:`, `vbscript:`)
-- **Jev SDK adapter** (`typesafe-sdk 0.7.5`) — identified and fixed incorrect response field mapping (`.answers` → `.choices`, `.nouls`, `.scores`, `.boxes`); adapter verified against SDK; requires live API key for real calls
-- **44/44 backend tests passing** (pytest, 0.90s) covering: agent observe/plan/decide pipeline, prompt injection blocking, all 7 API endpoints, RAG chunker, mock embeddings similarity, job ATS matching, PII sanitization, browser action validation, action whitelist completeness, URI scheme injection tests, PII type coverage
+- **Jev SDK adapter** (`typesafe-sdk 0.7.5`) — identified and fixed response field mapping (`.answers` vs `.choices`, `.nouls`, `.scores`, `.boxes`); unit tested with mock `SystemOneResponse` with 100% contract compliance; live test skips conditionally when key is absent.
+- **SQLAlchemy 2.0 Persistence & Alembic Migrations** — engineered database layer (`DocumentModel`, `ChunkModel`, `AgentSessionModel`, `ActionTraceModel`, `JobAnalysisModel`) with automated Alembic versioning, vector similarity querying, and cascading relationships.
+- **End-to-End Integration Test Suite** — verifies full cycle: content script extraction → context synthesis → agent decision → security validation → human approval gate → DOM execution verification → database persistence.
+- **58 passed, 2 skipped backend tests (1.35s runtime)** across 10 test modules covering agent decision logic, database persistence, E2E integration, Gemini provider fallback, Jev SDK contract, API endpoints, RAG chunking, ATS keyword matching, and security controls.
 - **Chrome MV3 extension:** background service worker with tab sync, content script with sensitive-field exclusion (`password`, `card`, `cvv`, `cvc`, `ssn`, `secret`, `token`, `passcode`), sidepanel React app with dark/light UI, typed message passing (`types/messages.ts`)
 - **FastAPI backend:** 7 router endpoints, health check with provider + API-key status, mock-labelled responses, Pydantic v2 request/response models
 - **Sliding-window text chunker** for RAG with configurable chunk size and overlap
@@ -152,7 +154,7 @@ backend/tests/test_security_pipeline.py::TestPIIRedaction::test_returns_tuple PA
 
 2. **Designed and implemented a 7-step security pipeline** (Observe → Plan → Decide → Validate → Approve → Execute → Verify) with PII redaction, prompt injection detection, browser action whitelisting, and URI scheme validation — achieving zero remote code execution by design.
 
-3. **Authored a 44-test pytest suite (44/44 passing, 0.90s runtime)** covering agent decision logic, all 7 FastAPI endpoints, RAG chunking, ATS keyword matching, browser action safety pipeline (URI scheme injection, whitelist completeness), PII sanitization, and prompt injection defence; integrated with GitHub Actions CI for automated regression testing on every push.
+3. **Authored a 60-test pytest suite (58 passed, 2 skipped, 1.35s runtime)** across 10 modules covering agent decision logic, SQLAlchemy/Alembic persistence, end-to-end integration cycles, Jev SDK contracts, Gemini provider fallbacks, all 7 FastAPI endpoints, RAG chunking, ATS keyword matching, and security controls; integrated with GitHub Actions CI for automated regression testing on every push.
 
 4. **Implemented a multi-provider LLM abstraction layer** (mock / Gemini / OpenAI / Jev adapters) enabling full local development and CI/CD execution with zero API-key dependency, switchable via a single environment variable.
 

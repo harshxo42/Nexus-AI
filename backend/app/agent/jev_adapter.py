@@ -88,7 +88,8 @@ class JevDecisionAdapter:
             confidence_score = float(chosen_choice.confidence) if (chosen_choice and chosen_choice.confidence is not None) else 0.95
 
             noul_ans = response.nouls.get("is_high_impact") if response.nouls else None
-            is_high_impact = bool(noul_ans.noul) if noul_ans else False
+            # Noul in typesafe-sdk is float confidence score (0.0 - 1.0)
+            is_high_impact = (float(noul_ans.noul) > 0.5) if (noul_ans and noul_ans.noul is not None) else False
 
             action_id = f"jev-act-{int(time.time() * 1000)}"
 

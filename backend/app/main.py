@@ -1,7 +1,20 @@
+from contextlib import asynccontextmanager
+import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.core.config import settings
 from backend.app.api.v1.router import api_router
+from backend.app.db.session import init_db
+
+logger = logging.getLogger(__name__)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        await init_db()
+    except Exception as e:
+        logger.warning(f"[Nexus AI] Database initialization deferred: {e}")
+    yield
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -9,6 +22,7 @@ app = FastAPI(
     description="Backend microservice for Nexus AI — Agentic Browser Copilot. Provides contextual synthesis, LangGraph agent orchestration, RAG pgvector retrieval, and Job Copilot intelligence.",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # Configure CORS for Extension and Web dashboards

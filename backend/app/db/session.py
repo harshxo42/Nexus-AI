@@ -1,0 +1,66 @@
+import os
+import logging
+from typing import AsyncGenerator
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.orm import declarative_base
+from backend.app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+Base = declarative_base()
+
+def get_database_url() -> str:
+    url = os.getenv("DATABASE_URL")
+    if url:
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+        elif url.startswith("postgresql://") and not url.startswith("postgresql+asyncpg://"):
+            url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        elif url.startswith("sqlite:///") and not url.startswith("sqlite+aiosqlite:///"):
+            url = url.replace("sqlite:///", "sqlite+aiosqlite:///", 1)
+        return url
+    
+    # Check if local postgres is explicitly configured
+    if os.getenv("POSTGRES_HOST") or os.getenv("POSTGRES_DB"):
+        return settings.DATABASE_URL
+
+    # Default fallback to aiosqlite for zero-config offline local development & testing
+    return "sqlite+aiosqlite:///./nexus_dev.db"
+
+DATABASE_URL = get_database_url()
+
+# SQLite requires specific connect_args for multithreading / async
+connect_args = {"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
+
+engine = create_async_engine(
+    DATABASE_URL,
+    echo=False,
+    future=True,
+    connect_args=connect_args,
+)
+
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
+async def init_db() -> None:
+    """Create tables if they don't exist yet (for local development)."""
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    logger.info(f"[Nexus AI] Database initialized successfully on {DATABASE_URL.split('@')[-1] if '@' in DATABASE_URL else DATABASE_URL}")
+
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI dependency for database session."""
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()

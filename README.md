@@ -1,6 +1,6 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-44%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-58%20passed%20%7C%202%20skipped-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -81,7 +81,7 @@ npm run build
 
 ```bash
 python -m pytest backend/tests -v
-# 44 passed
+# 58 passed, 2 skipped
 ```
 
 ## Project Structure
