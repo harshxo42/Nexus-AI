@@ -262,42 +262,154 @@ Verify the outcome of an executed action. Called after the content script perfor
 
 ### POST /api/v1/rag/index
 
-Chunk, embed, and store a web page in the vector database.
+Sanitizes, chunks, embeds (768-dim), and stores a web page in PostgreSQL with pgvector. Features automatic URL deduplication.
 
 **Request body:**
 ```json
 {
-  "html": "<html>...</html>",
-  "url": "https://example.com/article",
-  "title": "My Article",
-  "tags": ["research", "ai"]
+  "title": "Quantum Computing Architecture",
+  "url": "https://example.com/quantum",
+  "domain": "example.com",
+  "cleanedText": "Quantum computers use qubits to perform computations exponentially faster...",
+  "chunk_size": 400,
+  "chunk_overlap": 50
 }
 ```
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `html` | string | Yes | Full HTML of the page to index |
-| `url` | string | Yes | Canonical URL (used as document identifier) |
-| `title` | string | No | Human-readable title (falls back to `<title>` tag) |
-| `tags` | array of strings | No | Optional labels for filtering |
 
 **Response `200 OK`:**
 ```json
 {
-  "url": "https://example.com/article",
-  "chunks_indexed": 12,
-  "document_id": "d7e3b1a0-..."
+  "success": true,
+  "document_id": 1,
+  "title": "Quantum Computing Architecture",
+  "url": "https://example.com/quantum",
+  "chunks_indexed": 3,
+  "embedding_provider": "gemini",
+  "model": "gemini-embedding-001",
+  "is_mock": false,
+  "notice": null
 }
 ```
 
-> [!NOTE]
-> **Mock behaviour:** Returns `{ "chunks_indexed": 3, "document_id": "mock-doc-id" }`. Nothing is written to the database.
+---
+
+### GET /api/v1/rag/documents
+
+List all saved knowledge documents in memory with their chunk counts.
+
+**Query Parameters:**
+- `limit` (int, default: 50)
+
+**Response `200 OK`:**
+```json
+{
+  "documents": [
+    {
+      "id": 1,
+      "title": "Quantum Computing Architecture",
+      "url": "https://example.com/quantum",
+      "domain": "example.com",
+      "created_at": "2026-11-19T00:45:00Z",
+      "chunks_count": 3
+    }
+  ],
+  "count": 1
+}
+```
+
+---
+
+### DELETE /api/v1/rag/documents/{document_id}
+
+Delete a saved document and all of its associated vector chunks from PostgreSQL memory.
+
+**Response `200 OK`:**
+```json
+{
+  "success": true,
+  "document_id": 1,
+  "message": "Document deleted successfully."
+}
+```
 
 ---
 
 ### POST /api/v1/rag/search
 
-Semantic search across indexed documents.
+Semantic vector search across indexed chunks using PostgreSQL pgvector cosine distance index (`<=>`).
+
+**Request body:**
+```json
+{
+  "query": "quantum speedup shor algorithm",
+  "limit": 5,
+  "min_similarity": 0.40
+}
+```
+
+**Response `200 OK`:**
+```json
+{
+  "query": "quantum speedup shor algorithm",
+  "results": [
+    {
+      "chunk_id": 1,
+      "document_id": 1,
+      "title": "Quantum Computing Architecture",
+      "url": "https://example.com/quantum",
+      "domain": "example.com",
+      "content": "Shor algorithm provides exponential speedup over classical general number field sieve...",
+      "similarity": 0.7868,
+      "metadata": {"title": "Quantum Computing Architecture"}
+    }
+  ],
+  "count": 1,
+  "embedding_provider": "gemini",
+  "model": "gemini-embedding-001",
+  "is_mock": false,
+  "notice": null
+}
+```
+
+---
+
+### POST /api/v1/rag/ask
+
+Source-grounded question answering over saved knowledge memory. Retrieves relevant chunks, injects them into a bounded prompt context with source attribution, and generates an answer with `[Source 1]` citations.
+
+**Request body:**
+```json
+{
+  "question": "What is the time complexity of Shor's algorithm?",
+  "top_k": 4,
+  "min_similarity": 0.35
+}
+```
+
+**Response `200 OK`:**
+```json
+{
+  "question": "What is the time complexity of Shor's algorithm?",
+  "answer": "Based on the provided sources, the Shor algorithm was invented by Peter Shor in 1994, and its polynomial time complexity is O((log N)^3) [Source 1].",
+  "sources": [
+    {
+      "source_index": 1,
+      "chunk_id": 1,
+      "document_id": 1,
+      "title": "Quantum Computing Architecture",
+      "url": "https://example.com/quantum",
+      "domain": "example.com",
+      "similarity": 0.7868,
+      "snippet": "Shor algorithm is a quantum computer algorithm for finding prime factors of an integer in polynomial time O((log N)^3)..."
+    }
+  ],
+  "chunks_used": 1,
+  "provider": "gemini/gemini-3.5-flash-lite",
+  "is_mock": false,
+  "sufficient_evidence": true,
+  "notice": null
+}
+```
 
 **Request body:**
 ```json

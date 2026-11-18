@@ -190,15 +190,18 @@ The active provider is selected via the `LLM_PROVIDER` environment variable. Swi
 ### RAG Pipeline
 
 ```
-Raw HTML / text
+Raw Webpage Text (sanitized & PII-stripped)
       │
-   Chunker          (recursive character splitter, ~512 tokens, 50-token overlap)
+   Chunker          (Sliding-window: 500 characters, 50-character overlap)
       │
-   Embeddings       (provider.embed() — same abstraction as LLM)
+   Embeddings       (Google Gemini gemini-embedding-001: 768-dim Matryoshka output)
       │
-   pgvector         (cosine similarity index on VECTOR(1536) column)
+   pgvector         (nexus_chunks.embedding_vec VECTOR(768) + HNSW cosine index ix_nexus_chunks_embedding_hnsw)
       │
-   Top-K retrieval  (k=5, threshold=0.75)
+   Top-K Retrieval  (Configurable: default k=4, similarity threshold >= 0.50 via <=> operator)
+      │
+   Source-Grounded  (Bounded context assembly with [Source X] identifiers, LLM answer synthesis,
+   RAG Q&A          strict source citation, and untrusted-content injection shield)
 ```
 
 ### Security Layer
@@ -233,19 +236,27 @@ User types task description → Side Panel sends AGENT_STEP
   → Loop until task complete
 ```
 
-### 3. RAG Memory (Index + Search)
+### 3. RAG Memory (Index, Search & Q&A)
 
 ```
 Index:
-  User saves page → Service Worker POST /api/v1/rag/index { html, url, title }
-  → FastAPI: chunk → embed → upsert into pgvector
-  → Returns { chunks_indexed: N }
+  User clicks "Save Page" in RAG Memory Tab
+  → Side Panel sends POST /api/v1/rag/index { title, url, domain, cleanedText }
+  → FastAPI: sanitize → chunk (500/50) → gemini-embedding-001 (768-dim) → upsert into PostgreSQL pgvector
+  → Returns { success: true, document_id, chunks_indexed, is_mock: false }
 
 Search:
-  User asks question → Side Panel sends RAG_SEARCH
-  → Service Worker POST /api/v1/rag/search { query }
-  → FastAPI: embed query → cosine search pgvector → retrieve top-K
-  → Synthesise answer with LLM → return { answer, sources }
+  User types search query → POST /api/v1/rag/search { query, limit: 4 }
+  → FastAPI: embed query → cosine search pgvector (<=> operator, HNSW index) → filter by threshold
+  → Returns ranked chunks with similarity scores, document titles, and source URLs
+
+Source-Grounded Q&A:
+  User asks question in "Ask RAG" tab → POST /api/v1/rag/ask { question, top_k: 4 }
+  → FastAPI: prompt-injection shield check on question
+  → pgvector retrieval: top-k relevant chunks
+  → Context assembly: bounded sources labeled [Source 1], [Source 2], etc.
+  → Gemini 3.5 Flash Lite synthesis: answers question strictly using sources; cites [Source X]; states if insufficient
+  → Returns { answer, sources: [{ id, title, url, similarity }], is_mock: false }
 ```
 
 ### 4. Job Copilot

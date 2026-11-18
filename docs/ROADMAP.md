@@ -67,16 +67,18 @@
 
 ## Phase D — RAG Knowledge Memory
 
-> Retrieval-Augmented Generation for persistent page knowledge. **Status: Mock Implementation (chunker + mock embeddings done; real vector DB not live).**
+> Retrieval-Augmented Generation for persistent page knowledge. **Status: Implemented & Verified with Google Gemini (`gemini-embedding-001`, 768-dim) + PostgreSQL 16 pgvector HNSW indexing.**
 
 | Feature | Status | Notes |
 | :--- | :--- | :--- |
-| Save webpages to memory | 🟡 | `/api/v1/rag/index` endpoint works with mock embeddings |
-| Text chunker | ✅ | Sliding-window chunker, configurable size/overlap — test passing |
-| Mock embeddings | ✅ | Deterministic mock embedding provider — similarity test passing |
-| pgvector (config only) | 🔵 | Docker Compose config present; PostgreSQL+pgvector container not running in dev |
-| Semantic retrieval | 🟡 | `/api/v1/rag/search` endpoint works; mock cosine similarity used |
-| Source-grounded answers | 🟡 | Retrieval feeds context to LLM prompt; end-to-end uses mock LLM |
+| Save webpages to memory | ✅ | `/api/v1/rag/index` with URL deduplication, PII sanitization, and prompt-injection defenses |
+| Text chunker | ✅ | Sliding-window chunker with configurable size & overlap — tested |
+| Real & Mock embeddings | ✅ | `gemini-embedding-001` (768-dim Matryoshka) primary + deterministic mock fallback |
+| pgvector persistent store | ✅ | PostgreSQL 16 with pgvector 0.8.7, `embedding_vec vector(768)` & HNSW cosine index live |
+| Semantic retrieval | ✅ | `/api/v1/rag/search` ranking chunks by vector cosine similarity `<=>` |
+| Source-grounded answers | ✅ | `/api/v1/rag/ask` generates grounded synthesis with `[Source 1]` citations; warns on insufficient evidence |
+| Document management | ✅ | `/api/v1/rag/documents` (listing) & `DELETE /api/v1/rag/documents/{id}` (cascading delete) |
+| Sidepanel extension UI | ✅ | `RagMemoryTab.tsx` wired to backend for real indexing, document listing, semantic search & Ask RAG |
 
 ---
 

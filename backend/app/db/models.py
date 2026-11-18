@@ -11,6 +11,7 @@ from sqlalchemy import (
     JSON,
 )
 from sqlalchemy.orm import relationship
+from pgvector.sqlalchemy import Vector
 from backend.app.db.session import Base
 
 def utc_now():
@@ -36,7 +37,8 @@ class ChunkModel(Base):
     document_id = Column(Integer, ForeignKey("nexus_documents.id", ondelete="CASCADE"), nullable=False, index=True)
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
-    embedding_json = Column(JSON, nullable=True)  # List[float] vector representation
+    embedding_json = Column(JSON, nullable=True)  # List[float] vector representation (portable fallback)
+    embedding_vec = Column(Vector(768), nullable=True)  # pgvector vector(768) representation for cosine search
     metadata_json = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 

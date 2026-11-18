@@ -1,68 +1,397 @@
-from fastapi import APIRouter
-from pydantic import BaseModel
-from typing import List, Dict, Any
+"""
+Nexus AI — RAG Knowledge Memory & Semantic Retrieval Router
+Provides:
+  - POST /api/v1/rag/index        : Persistent page ingestion (dedup, sanitize, chunk, embed, pgvector save)
+  - GET  /api/v1/rag/documents    : List saved knowledge documents
+  - DELETE /api/v1/rag/documents/{id} : Delete document and associated chunks
+  - POST /api/v1/rag/search       : Semantic vector retrieval with similarity scores
+  - POST /api/v1/rag/ask          : Source-grounded RAG Q&A with citations
+"""
+import logging
+from typing import List, Dict, Any, Optional
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.db.session import get_db, AsyncSessionLocal
+from backend.app.db.repository import (
+    save_document_and_chunks,
+    list_documents,
+    delete_document,
+    search_chunks_by_vector,
+)
 from backend.app.rag.chunker import TextChunker
-from backend.app.rag.embeddings import DeterministicMockEmbeddingProvider, cosine_similarity
+from backend.app.rag.embeddings import get_embedding_provider, cosine_similarity
+from backend.app.core.security import sanitize_pii, detect_prompt_injection
+from backend.app.core.llm_provider import get_llm_provider
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
-chunker = TextChunker(chunk_size=400, chunk_overlap=50)
-embedding_provider = DeterministicMockEmbeddingProvider()
 
-# In-memory document store for fast local access
-MEMORY_CHUNKS: List[Dict[str, Any]] = []
+
+# ── Schemas ────────────────────────────────────────────────────────────────
 
 class IndexPageRequest(BaseModel):
+    title: str = Field(..., description="Page title")
+    url: str = Field(..., description="Canonical page URL")
+    domain: str = Field(..., description="Domain name (e.g. arxiv.org)")
+    cleanedText: str = Field(..., description="Extracted readable text content")
+    chunk_size: Optional[int] = Field(default=400, ge=100, le=2000)
+    chunk_overlap: Optional[int] = Field(default=50, ge=0, le=500)
+
+
+class IndexPageResponse(BaseModel):
+    success: bool
+    document_id: int
+    title: str
+    url: str
+    chunks_indexed: int
+    embedding_provider: str
+    model: str
+    is_mock: bool
+    notice: Optional[str] = None
+
+
+class DocumentSummary(BaseModel):
+    id: int
     title: str
     url: str
     domain: str
-    cleanedText: str
+    created_at: Optional[str] = None
+    chunks_count: int
+
+
+class DocumentListResponse(BaseModel):
+    documents: List[DocumentSummary]
+    count: int
+
 
 class SearchMemoryRequest(BaseModel):
+    query: str = Field(..., min_length=1, description="Search query")
+    limit: int = Field(default=5, ge=1, le=20)
+    min_similarity: Optional[float] = Field(default=None, ge=-1.0, le=1.0)
+
+
+class SearchResultItem(BaseModel):
+    chunk_id: int
+    document_id: int
+    title: str
+    url: str
+    domain: str
+    content: str
+    similarity: float
+    metadata: Dict[str, Any] = {}
+
+
+class SearchMemoryResponse(BaseModel):
     query: str
-    limit: int = 5
+    results: List[SearchResultItem]
+    count: int
+    embedding_provider: str
+    model: str
+    is_mock: bool
+    notice: Optional[str] = None
 
-@router.post("/index")
-def index_webpage(req: IndexPageRequest):
-    chunks = chunker.split_text(req.cleanedText, metadata={"title": req.title, "url": req.url, "domain": req.domain})
+
+class AskMemoryRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="Question about saved knowledge")
+    top_k: int = Field(default=4, ge=1, le=10)
+    min_similarity: float = Field(default=0.35, ge=0.0, le=1.0)
+
+
+class RAGSourceReference(BaseModel):
+    source_index: int
+    chunk_id: int
+    document_id: int
+    title: str
+    url: str
+    domain: str
+    similarity: float
+    snippet: str
+
+
+class AskMemoryResponse(BaseModel):
+    question: str
+    answer: str
+    sources: List[RAGSourceReference]
+    chunks_used: int
+    provider: str
+    is_mock: bool
+    sufficient_evidence: bool
+    notice: Optional[str] = None
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────
+
+def _is_real_session(db: Any) -> bool:
+    return db is not None and hasattr(db, "execute") and not hasattr(db, "dependency")
+
+
+async def _get_active_session(db: Optional[AsyncSession]):
+    """Returns active session context manager."""
+    if _is_real_session(db):
+        return db, False
+    session = AsyncSessionLocal()
+    return session, True
+
+
+# ── Endpoints ──────────────────────────────────────────────────────────────
+
+@router.post("/index", response_model=IndexPageResponse)
+async def index_webpage(
+    req: IndexPageRequest,
+    db: Optional[AsyncSession] = Depends(get_db),
+):
+    """
+    Ingest and index a webpage into persistent PostgreSQL/pgvector memory.
+    Performs security check, PII sanitization, chunking, and embedding generation.
+    """
+    if not req.cleanedText or not req.cleanedText.strip():
+        raise HTTPException(status_code=400, detail="cleanedText cannot be empty.")
+
+    # Size limit (100,000 characters to prevent resource exhaustion)
+    if len(req.cleanedText) > 100000:
+        req.cleanedText = req.cleanedText[:100000]
+
+    # Security check: detect prompt injection in untrusted webpage text
+    is_threat, threat_details = detect_prompt_injection(req.cleanedText)
+    if is_threat:
+        raise HTTPException(status_code=400, detail=f"Security policy violation: {threat_details}")
+
+    # Security check: redact PII
+    sanitized_text, _ = sanitize_pii(req.cleanedText)
+
+    # Chunk text
+    chunker = TextChunker(chunk_size=req.chunk_size or 400, chunk_overlap=req.chunk_overlap or 50)
+    chunks = chunker.split_text(
+        sanitized_text,
+        metadata={"title": req.title, "url": req.url, "domain": req.domain},
+    )
+
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Text chunker produced 0 valid chunks.")
+
+    # Generate embeddings
+    embedder = get_embedding_provider()
     texts = [c["content"] for c in chunks]
-    vectors = embedding_provider.embed_documents(texts)
+    vectors = embedder.embed_documents(texts)
 
-    indexed_count = 0
-    for chunk, vec in zip(chunks, vectors):
-        chunk["vector"] = vec
-        MEMORY_CHUNKS.append(chunk)
-        indexed_count += 1
+    session, should_close = await _get_active_session(db)
+    try:
+        doc = await save_document_and_chunks(
+            db=session,
+            url=req.url,
+            title=req.title,
+            domain=req.domain,
+            cleaned_text=sanitized_text,
+            chunks=chunks,
+            vectors=vectors,
+        )
+        if should_close:
+            await session.commit()
+    except Exception as e:
+        if should_close:
+            await session.rollback()
+        logger.error(f"[Nexus AI] Failed to save document to DB: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to persist document to database: {e}")
+    finally:
+        if should_close:
+            await session.close()
 
-    return {
-        "success": True,
-        "title": req.title,
-        "chunks_indexed": indexed_count,
-        "total_memory_chunks": len(MEMORY_CHUNKS),
-        "embedding_provider": "deterministic_mock",
-        "notice": "[LOCAL DEVELOPMENT MOCK] Indexed using deterministic token-hash vectors for structural pipeline verification.",
-    }
+    model_name = getattr(embedder, "model_name", "unknown")
+    is_mock = getattr(embedder, "is_mock", False)
 
-@router.post("/search")
-def search_memory(req: SearchMemoryRequest):
-    if not MEMORY_CHUNKS:
-        return {"query": req.query, "results": [], "embedding_provider": "deterministic_mock"}
+    return IndexPageResponse(
+        success=True,
+        document_id=doc.id,
+        title=doc.title,
+        url=doc.url,
+        chunks_indexed=len(chunks),
+        embedding_provider="gemini" if not is_mock else "deterministic_mock",
+        model=model_name,
+        is_mock=is_mock,
+        notice=(
+            "[LOCAL DEVELOPMENT MOCK] Indexed using deterministic token-hash vectors."
+            if is_mock
+            else None
+        ),
+    )
 
-    query_vec = embedding_provider.embed_query(req.query)
-    scored_results = []
 
-    for chunk in MEMORY_CHUNKS:
-        sim = cosine_similarity(query_vec, chunk["vector"])
-        scored_results.append({
-            "chunk_id": chunk["chunk_id"],
-            "content": chunk["content"],
-            "similarity": round(sim, 4),
-            "metadata": chunk["metadata"],
-        })
+@router.get("/documents", response_model=DocumentListResponse)
+async def get_saved_documents(
+    limit: int = 50,
+    db: Optional[AsyncSession] = Depends(get_db),
+):
+    """List all saved documents in knowledge memory."""
+    session, should_close = await _get_active_session(db)
+    try:
+        docs = await list_documents(db=session, limit=limit)
+        return DocumentListResponse(
+            documents=[DocumentSummary(**d) for d in docs],
+            count=len(docs),
+        )
+    finally:
+        if should_close:
+            await session.close()
 
-    scored_results.sort(key=lambda x: x["similarity"], reverse=True)
-    return {
-        "query": req.query,
-        "results": scored_results[: req.limit],
-        "embedding_provider": "deterministic_mock",
-        "notice": "[LOCAL DEVELOPMENT MOCK] Ranked by mock hash cosine similarity. Semantic ranking requires configured embedding model.",
-    }
+
+@router.delete("/documents/{document_id}")
+async def delete_saved_document(
+    document_id: int,
+    db: Optional[AsyncSession] = Depends(get_db),
+):
+    """Delete a saved document and its associated chunks from memory."""
+    session, should_close = await _get_active_session(db)
+    try:
+        deleted = await delete_document(db=session, document_id=document_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Document with ID {document_id} not found.")
+        if should_close:
+            await session.commit()
+        return {"success": True, "document_id": document_id, "message": "Document deleted successfully."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        if should_close:
+            await session.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if should_close:
+            await session.close()
+
+
+@router.post("/search", response_model=SearchMemoryResponse)
+async def search_memory(
+    req: SearchMemoryRequest,
+    db: Optional[AsyncSession] = Depends(get_db),
+):
+    """
+    Search saved knowledge memory using semantic vector similarity.
+    Uses pgvector cosine distance index (<=>) in PostgreSQL.
+    """
+    embedder = get_embedding_provider()
+    query_vec = embedder.embed_query(req.query)
+
+    session, should_close = await _get_active_session(db)
+    try:
+        results = await search_chunks_by_vector(
+            db=session,
+            query_vector=query_vec,
+            limit=req.limit,
+            min_similarity=req.min_similarity,
+        )
+    finally:
+        if should_close:
+            await session.close()
+
+    model_name = getattr(embedder, "model_name", "unknown")
+    is_mock = getattr(embedder, "is_mock", False)
+
+    return SearchMemoryResponse(
+        query=req.query,
+        results=[SearchResultItem(**r) for r in results],
+        count=len(results),
+        embedding_provider="gemini" if not is_mock else "deterministic_mock",
+        model=model_name,
+        is_mock=is_mock,
+        notice=(
+            "[LOCAL DEVELOPMENT MOCK] Ranked by mock hash cosine similarity."
+            if is_mock
+            else None
+        ),
+    )
+
+
+@router.post("/ask", response_model=AskMemoryResponse)
+async def ask_saved_memory(
+    req: AskMemoryRequest,
+    db: Optional[AsyncSession] = Depends(get_db),
+):
+    """
+    Ask a question grounded strictly in saved knowledge memory.
+    Retrieves top relevant chunks, builds a bounded source context, and synthesizes
+    an answer with citations ([Source 1], [Source 2]).
+    """
+    # Security check: prompt injection on question
+    is_threat, threat_details = detect_prompt_injection(req.question)
+    if is_threat:
+        raise HTTPException(status_code=400, detail=f"Security policy violation: {threat_details}")
+
+    embedder = get_embedding_provider()
+    query_vec = embedder.embed_query(req.question)
+
+    session, should_close = await _get_active_session(db)
+    try:
+        chunks = await search_chunks_by_vector(
+            db=session,
+            query_vector=query_vec,
+            limit=req.top_k,
+            min_similarity=req.min_similarity,
+        )
+    finally:
+        if should_close:
+            await session.close()
+
+    # If no relevant chunks meet the similarity threshold
+    if not chunks:
+        return AskMemoryResponse(
+            question=req.question,
+            answer="Based on the documents saved in your knowledge memory, there is no relevant information available to answer this question.",
+            sources=[],
+            chunks_used=0,
+            provider="gemini",
+            is_mock=getattr(embedder, "is_mock", False),
+            sufficient_evidence=False,
+            notice="No saved chunks matched the similarity threshold.",
+        )
+
+    # Format source context with clear attribution identifiers
+    sources_text_parts = []
+    source_references: List[RAGSourceReference] = []
+
+    for idx, c in enumerate(chunks, 1):
+        sources_text_parts.append(
+            f'[Source {idx}: "{c["title"]}" ({c["url"]})]\n{c["content"]}'
+        )
+        source_references.append(
+            RAGSourceReference(
+                source_index=idx,
+                chunk_id=c["chunk_id"],
+                document_id=c["document_id"],
+                title=c["title"],
+                url=c["url"],
+                domain=c["domain"],
+                similarity=c["similarity"],
+                snippet=c["content"][:200] + ("..." if len(c["content"]) > 200 else ""),
+            )
+        )
+
+    context_block = "\n\n".join(sources_text_parts)
+
+    grounded_prompt = (
+        f"You are Nexus AI, a source-grounded browser knowledge copilot.\n"
+        f"Answer the user's question using ONLY the provided sources below.\n"
+        f"Rules:\n"
+        f"1. Cite sources directly in your response using bracketed numbers like [Source 1], [Source 2].\n"
+        f"2. Do not extrapolate, speculate, or introduce facts not found in the sources.\n"
+        f"3. If the sources only partially answer the question, state what is known and state what cannot be answered.\n"
+        f"4. Never invent or hallucinate source citations.\n\n"
+        f"Sources:\n{context_block}\n\n"
+        f"User Question: {req.question}\n"
+        f"Grounded Answer:"
+    )
+
+    llm = get_llm_provider()
+    llm_resp = llm.chat(prompt=grounded_prompt, context="")
+
+    return AskMemoryResponse(
+        question=req.question,
+        answer=llm_resp.content,
+        sources=source_references,
+        chunks_used=len(source_references),
+        provider=llm_resp.provider,
+        is_mock=llm_resp.is_mock,
+        sufficient_evidence=True,
+        notice=llm_resp.to_dict().get("notice"),
+    )

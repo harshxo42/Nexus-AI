@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     # AI Providers & Engines
     AI_PROVIDER: str = "mock"  # 'mock' | 'gemini' | 'openai'
     DECISION_ENGINE: str = "mock"  # 'mock' | 'jev' | 'langgraph'
+    EMBEDDING_PROVIDER: str = "gemini"  # 'gemini' | 'mock'
+    EMBEDDING_MODEL: str = "gemini-embedding-001"
+    EMBEDDING_DIMENSION: int = 768
+    RAG_SIMILARITY_THRESHOLD: float = 0.50
+    RAG_DEFAULT_TOP_K: int = 4
     GEMINI_API_KEY: Optional[str] = None
     TYPESAFE_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None

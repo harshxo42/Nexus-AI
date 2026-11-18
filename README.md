@@ -1,6 +1,6 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-58%20passed%20%7C%202%20skipped-brightgreen)
+![Tests](https://img.shields.io/badge/tests-82%20passed%20%7C%201%20skipped-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -14,7 +14,7 @@ Nexus AI is a portfolio Chrome Extension + FastAPI backend that turns your brows
 
 - **Contextual AI** — Summarize, explain, and Q&A on any webpage; mock provider included, real Gemini/OpenAI providers activate via API key
 - **Agentic Browser Automation** — LangGraph-orchestrated automation with mandatory human approval gates before any consequential action
-- **RAG Knowledge Memory** — Index and semantically search saved webpages via pgvector
+- **RAG Knowledge Memory** — Index and semantically search saved webpages via PostgreSQL pgvector & Gemini 768-dim embeddings with source citations
 - **Job Copilot** — ATS keyword matching, skill-gap analysis, and tailored resume bullet generation
 - **Smart Tab Management** — Domain-based tab grouping using `chrome.tabGroups` API
 - **Security** — Prompt injection defense, PII redaction, action whitelist, Zero-RCE policy
@@ -81,7 +81,7 @@ npm run build
 
 ```bash
 python -m pytest backend/tests -v
-# 58 passed, 2 skipped
+# 82 passed, 1 skipped
 ```
 
 ## Project Structure
@@ -91,12 +91,14 @@ Nexus AI/
 ├── backend/
 │   ├── app/
 │   │   ├── agent/          # LangGraph orchestrator, Jev adapter, mock adapter
-│   │   ├── api/v1/         # FastAPI route handlers
+│   │   ├── api/v1/         # FastAPI route handlers (context, agent, rag, jobs)
 │   │   ├── core/           # Config, security (PII, injection, whitelist), LLM provider
+│   │   ├── db/             # SQLAlchemy async/sync models, repository, session
 │   │   ├── jobs/           # Job copilot (ATS matcher)
-│   │   ├── rag/            # Chunker, embeddings, pgvector search
+│   │   ├── rag/            # Chunker, embeddings (Gemini 768-dim), pgvector search
 │   │   └── main.py         # FastAPI app entry point
-│   ├── tests/              # 44 pytest tests
+│   ├── migrations/         # Alembic database migrations (pgvector HNSW index)
+│   ├── tests/              # 83 pytest tests across 10 test modules
 │   ├── requirements.txt
 │   └── Dockerfile
 ├── extension/

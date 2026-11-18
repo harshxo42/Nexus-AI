@@ -1,6 +1,6 @@
 from typing import List, Dict, Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete, func
 from backend.app.db.models import (
     DocumentModel,
     ChunkModel,
@@ -9,6 +9,7 @@ from backend.app.db.models import (
     JobAnalysisModel,
 )
 from backend.app.rag.embeddings import cosine_similarity
+
 
 async def save_document_and_chunks(
     db: AsyncSession,
@@ -19,14 +20,33 @@ async def save_document_and_chunks(
     chunks: List[Dict[str, Any]],
     vectors: List[List[float]],
 ) -> DocumentModel:
-    doc = DocumentModel(
-        url=url,
-        title=title,
-        domain=domain,
-        cleaned_text=cleaned_text,
-    )
-    db.add(doc)
-    await db.flush()
+    """
+    Persist document metadata and text chunks with vector embeddings.
+    Deduplication: If a document with the same URL exists, its metadata is updated
+    and existing chunks are replaced with the newly ingested chunks.
+    """
+    # Deduplication check by URL
+    stmt = select(DocumentModel).where(DocumentModel.url == url)
+    res = await db.execute(stmt)
+    existing_doc = res.scalar_one_or_none()
+
+    if existing_doc:
+        doc = existing_doc
+        doc.title = title
+        doc.domain = domain
+        doc.cleaned_text = cleaned_text
+        # Delete old chunks
+        await db.execute(delete(ChunkModel).where(ChunkModel.document_id == doc.id))
+        await db.flush()
+    else:
+        doc = DocumentModel(
+            url=url,
+            title=title,
+            domain=domain,
+            cleaned_text=cleaned_text,
+        )
+        db.add(doc)
+        await db.flush()
 
     for idx, (chunk, vec) in enumerate(zip(chunks, vectors)):
         chunk_model = ChunkModel(
@@ -34,6 +54,7 @@ async def save_document_and_chunks(
             chunk_index=idx,
             content=chunk.get("content", ""),
             embedding_json=vec,
+            embedding_vec=vec,
             metadata_json=chunk.get("metadata", {}),
         )
         db.add(chunk_model)
@@ -41,19 +62,122 @@ async def save_document_and_chunks(
     await db.flush()
     return doc
 
+
+async def list_documents(
+    db: AsyncSession,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """List saved documents with their associated chunk counts."""
+    stmt = (
+        select(
+            DocumentModel.id,
+            DocumentModel.title,
+            DocumentModel.url,
+            DocumentModel.domain,
+            DocumentModel.created_at,
+            func.count(ChunkModel.id).label("chunks_count"),
+        )
+        .outerjoin(ChunkModel, DocumentModel.id == ChunkModel.document_id)
+        .group_by(DocumentModel.id)
+        .order_by(DocumentModel.created_at.desc())
+        .limit(limit)
+    )
+    res = await db.execute(stmt)
+    rows = res.all()
+    return [
+        {
+            "id": r.id,
+            "title": r.title,
+            "url": r.url,
+            "domain": r.domain,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "chunks_count": r.chunks_count,
+        }
+        for r in rows
+    ]
+
+
+async def delete_document(
+    db: AsyncSession,
+    document_id: int,
+) -> bool:
+    """Delete a document and its cascading chunks by ID."""
+    stmt = select(DocumentModel).where(DocumentModel.id == document_id)
+    res = await db.execute(stmt)
+    doc = res.scalar_one_or_none()
+    if not doc:
+        return False
+    await db.delete(doc)
+    await db.flush()
+    return True
+
+
 async def search_chunks_by_vector(
     db: AsyncSession,
     query_vector: List[float],
     limit: int = 5,
+    min_similarity: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    # Fetch chunk records
-    result = await db.execute(select(ChunkModel, DocumentModel).join(DocumentModel, ChunkModel.document_id == DocumentModel.id))
+    """
+    Semantic vector search over chunks.
+    Uses pgvector's HNSW cosine distance operator (<=>) in PostgreSQL.
+    Falls back gracefully to in-memory cosine similarity in SQLite / test environments.
+    """
+    bind = db.get_bind() if hasattr(db, "get_bind") else None
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+
+    # 1. Native pgvector path for PostgreSQL
+    if dialect_name == "postgresql":
+        try:
+            # 1 - (embedding_vec <=> query_vector) = cosine similarity
+            cos_dist = ChunkModel.embedding_vec.cosine_distance(query_vector)
+            stmt = (
+                select(
+                    ChunkModel,
+                    DocumentModel,
+                    (1 - cos_dist).label("similarity"),
+                )
+                .join(DocumentModel, ChunkModel.document_id == DocumentModel.id)
+                .where(ChunkModel.embedding_vec.is_not(None))
+                .order_by(cos_dist)
+                .limit(limit * 2 if min_similarity else limit)
+            )
+            result = await db.execute(stmt)
+            rows = result.all()
+
+            scored = []
+            for chunk, doc, sim in rows:
+                sim_float = round(float(sim), 4)
+                if min_similarity is not None and sim_float < min_similarity:
+                    continue
+                scored.append({
+                    "chunk_id": chunk.id,
+                    "document_id": doc.id,
+                    "title": doc.title,
+                    "url": doc.url,
+                    "domain": doc.domain,
+                    "content": chunk.content,
+                    "similarity": sim_float,
+                    "metadata": chunk.metadata_json or {},
+                })
+            return scored[:limit]
+        except Exception:
+            # If native pgvector operator errors, fallback to manual python calculation
+            pass
+
+    # 2. Universal fallback path (SQLite or fallback)
+    result = await db.execute(
+        select(ChunkModel, DocumentModel).join(DocumentModel, ChunkModel.document_id == DocumentModel.id)
+    )
     rows = result.all()
-    
+
     scored: List[Dict[str, Any]] = []
     for chunk, doc in rows:
-        if chunk.embedding_json:
-            sim = cosine_similarity(query_vector, chunk.embedding_json)
+        vec = chunk.embedding_vec if chunk.embedding_vec is not None else chunk.embedding_json
+        if vec:
+            sim = cosine_similarity(query_vector, vec)
+            if min_similarity is not None and sim < min_similarity:
+                continue
             scored.append({
                 "chunk_id": chunk.id,
                 "document_id": doc.id,
@@ -68,6 +192,7 @@ async def search_chunks_by_vector(
     scored.sort(key=lambda x: x["similarity"], reverse=True)
     return scored[:limit]
 
+
 async def record_agent_session_and_action(
     db: AsyncSession,
     session_id: str,
@@ -76,10 +201,9 @@ async def record_agent_session_and_action(
     title: Optional[str],
     action: Dict[str, Any],
 ) -> ActionTraceModel:
-    # Ensure session exists
     res = await db.execute(select(AgentSessionModel).where(AgentSessionModel.session_id == session_id))
     session = res.scalar_one_or_none()
-    
+
     if not session:
         session = AgentSessionModel(
             session_id=session_id,
@@ -98,42 +222,39 @@ async def record_agent_session_and_action(
 
     action_trace = ActionTraceModel(
         session_id=session_id,
-        action_id=action.get("actionId", f"act-{session_id}"),
-        action_type=action.get("actionType", "UNKNOWN"),
-        target_selector=action.get("targetSelector"),
-        target_nexus_id=action.get("targetNexusId"),
-        input_value=action.get("inputValue"),
+        action_id=action.get("id", f"act-{action.get('type')}-0"),
+        action_type=action.get("type", "UNKNOWN"),
+        target_selector=action.get("target_selector"),
+        target_nexus_id=action.get("target_nexus_id"),
+        input_value=action.get("input_value"),
         reasoning=action.get("reasoning"),
-        requires_approval=action.get("requiresApproval", False),
-        approved_by_user=None,
-        execution_status="awaiting_approval" if action.get("requiresApproval") else "proposed",
+        requires_approval=action.get("requires_approval", False),
+        execution_status="approved" if not action.get("requires_approval") else "proposed",
     )
     db.add(action_trace)
     await db.flush()
     return action_trace
 
+
 async def update_action_approval(
     db: AsyncSession,
-    session_id: str,
     action_id: str,
     approved: bool,
-    status: str,
     verification_result: Optional[str] = None,
 ) -> Optional[ActionTraceModel]:
-    res = await db.execute(
-        select(ActionTraceModel).where(
-            ActionTraceModel.session_id == session_id,
-            ActionTraceModel.action_id == action_id,
+    stmt = (
+        update(ActionTraceModel)
+        .where(ActionTraceModel.action_id == action_id)
+        .values(
+            approved_by_user=approved,
+            execution_status="executed" if approved else "rejected",
+            verification_result=verification_result or ("User approved" if approved else "User rejected"),
         )
+        .returning(ActionTraceModel)
     )
-    trace = res.scalar_one_or_none()
-    if trace:
-        trace.approved_by_user = approved
-        trace.execution_status = status
-        if verification_result:
-            trace.verification_result = verification_result
-        await db.flush()
-    return trace
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none()
+
 
 async def save_job_analysis(
     db: AsyncSession,

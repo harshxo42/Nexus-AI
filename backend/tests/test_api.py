@@ -179,8 +179,8 @@ def test_context_prompt_injection_blocked():
     assert "Security policy violation" in exc_info.value.detail
 
 
-def test_rag_index_and_search():
-    """RAG indexing and search use deterministic mock embeddings."""
+async def test_rag_index_and_search():
+    """RAG indexing and search verify schema and response."""
     index_req = IndexPageRequest(
         title="Chrome Manifest V3 Documentation",
         url="https://developer.chrome.com/docs/extensions/mv3/",
@@ -190,15 +190,15 @@ def test_rag_index_and_search():
             "Chrome extensions architecture."
         ),
     )
-    res_index = index_webpage(index_req)
-    assert res_index["success"] is True
-    assert res_index["chunks_indexed"] >= 1
-    assert res_index["embedding_provider"] == "deterministic_mock"
+    res_index = await index_webpage(index_req)
+    assert res_index.success is True
+    assert res_index.chunks_indexed >= 1
+    assert res_index.embedding_provider in ("gemini", "deterministic_mock")
 
     search_req = SearchMemoryRequest(
         query="Chrome Manifest V3 shifts",
         limit=3,
     )
-    res_search = search_memory(search_req)
-    assert len(res_search["results"]) >= 1
-    assert res_search["embedding_provider"] == "deterministic_mock"
+    res_search = await search_memory(search_req)
+    assert len(res_search.results) >= 1
+    assert res_search.embedding_provider in ("gemini", "deterministic_mock")
