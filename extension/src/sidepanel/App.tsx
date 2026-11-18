@@ -18,6 +18,7 @@ export const App: React.FC = () => {
     pageContext,
     setPageContext,
     setIsLoadingContext,
+    interactiveElements,
     setInteractiveElements,
     pendingApprovalAction,
     setPendingApprovalAction,
@@ -213,16 +214,137 @@ export const App: React.FC = () => {
     }
   };
 
+  const [currentSessionId, setCurrentSessionId] = React.useState<string | null>(null);
+
+  // Live Agent Execution Pipeline
+  const executeAndVerifyAction = async (action: BrowserActionIntent, sessionId: string, stepOffset: number = 5) => {
+    addExecutionStep({
+      stepNumber: stepOffset + 1,
+      phase: 'EXECUTE',
+      description: `Executing ${action.actionType} on ${action.targetNexusId || action.targetSelector || 'page'}...`,
+      status: 'running',
+    });
+
+    let verificationRes: any = null;
+
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      verificationRes = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: 'EXECUTE_BROWSER_ACTION', requestId: `req-${Date.now()}`, payload: action },
+          (res) => resolve(res?.payload)
+        );
+      });
+    } else {
+      // Dev environment simulated execution
+      verificationRes = {
+        actionId: action.actionId,
+        actionType: action.actionType,
+        success: true,
+        executionTimeMs: 120,
+        domChanged: true,
+        postActionUrl: window.location.href,
+        verifiedStateChange: 'DOM_MUTATED',
+      };
+    }
+
+    const execTime = verificationRes?.executionTimeMs || 100;
+    const isSuccess = verificationRes?.success !== false;
+
+    updateExecutionStep(stepOffset + 1, {
+      status: isSuccess ? 'completed' : 'failed',
+      description: isSuccess
+        ? `Executed ${action.actionType} successfully in ${execTime}ms.`
+        : `Execution failed: ${verificationRes?.error || 'Unknown DOM error'}`,
+    });
+
+    addExecutionStep({
+      stepNumber: stepOffset + 2,
+      phase: 'VERIFY',
+      description: isSuccess
+        ? `Outcome verified: ${verificationRes?.verifiedStateChange || 'DOM_MUTATED'}. Post-action state confirmed.`
+        : `Verification error: DOM state mutation was not confirmed.`,
+      status: isSuccess ? 'completed' : 'failed',
+    });
+
+    // Report verification to backend
+    try {
+      await fetch('http://localhost:8000/api/v1/agent/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          actionId: action.actionId,
+          actionType: action.actionType,
+          success: isSuccess,
+          executionTimeMs: execTime,
+          postActionUrl: verificationRes?.postActionUrl || pageContext?.url || '',
+          domChanged: verificationRes?.domChanged || false,
+          error: verificationRes?.error,
+          verifiedStateChange: verificationRes?.verifiedStateChange,
+        }),
+      });
+    } catch (e) {
+      console.warn('[Nexus AI] Could not report verification to backend:', e);
+    }
+
+    setIsAgentRunning(false);
+
+    addMessage({
+      role: 'agent-action',
+      content: `**Autonomous Action ${isSuccess ? 'Completed' : 'Failed'}:** ${action.actionType} on \`${action.targetNexusId || action.targetSelector || 'page'}\`.\n*Outcome:* ${verificationRes?.verifiedStateChange || 'State updated'} (${execTime}ms).`,
+      actionDetails: action,
+      verificationResult: verificationRes,
+    });
+  };
+
   // Start Autonomous Agent Workflow
-  const handleStartAgentWorkflow = (goal: string) => {
+  const handleStartAgentWorkflow = async (goal: string) => {
     setIsAgentRunning(true);
+    let sessionId = `sess-${Date.now()}`;
+
+    // 1. Initialize session on backend
+    try {
+      const sessRes = await fetch('http://localhost:8000/api/v1/agent/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          goal,
+          url: pageContext?.url || window.location.href,
+          title: pageContext?.title || 'Active Webpage',
+        }),
+      });
+      if (sessRes.ok) {
+        const sessData = await sessRes.json();
+        sessionId = sessData.sessionId;
+      }
+    } catch (e) {
+      console.warn('[Nexus AI] Backend session initialization offline; running in local mode:', e);
+    }
+    setCurrentSessionId(sessionId);
+
+    // 2. OBSERVE: Scan interactive elements from active page
+    let currentElements = interactiveElements;
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      const scanRes: any = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: 'INDEX_PAGE_ELEMENTS', requestId: `req-${Date.now()}` },
+          (res) => resolve(res?.payload)
+        );
+      });
+      if (scanRes && scanRes.elements) {
+        currentElements = scanRes.elements;
+        setInteractiveElements(scanRes.elements);
+      }
+    }
+
     addExecutionStep({
       stepNumber: 1,
       phase: 'OBSERVE',
-      description: `Indexed ${pageContext?.interactiveElementsCount || 15} interactive elements on ${pageContext?.domain || 'page'}.`,
+      description: `Indexed ${currentElements.length} visible interactive elements on ${pageContext?.domain || 'current page'}. Sensitive fields filtered.`,
       status: 'completed',
     });
 
+    // 3. PLAN & DECIDE: Request action plan from backend
     addExecutionStep({
       stepNumber: 2,
       phase: 'PLAN',
@@ -230,107 +352,159 @@ export const App: React.FC = () => {
       status: 'completed',
     });
 
-    addExecutionStep({
-      stepNumber: 3,
-      phase: 'DECIDE',
-      description: 'Selected high-confidence action: CLICK navigation link.',
-      status: 'completed',
-    });
+    try {
+      const stepRes = await fetch('http://localhost:8000/api/v1/agent/step', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          goal,
+          url: pageContext?.url || window.location.href,
+          title: pageContext?.title || 'Active Webpage',
+          cleanedText: pageContext?.cleanedText || '',
+          elements: currentElements,
+        }),
+      });
 
-    addExecutionStep({
-      stepNumber: 4,
-      phase: 'VALIDATE',
-      description: 'Action passed safety policy (non-destructive, zero PII, schema validated).',
-      status: 'completed',
-    });
+      if (!stepRes.ok) {
+        throw new Error(`Backend returned HTTP ${stepRes.status}`);
+      }
 
-    addExecutionStep({
-      stepNumber: 5,
-      phase: 'APPROVE',
-      description: 'Awaiting user authorization at Human Approval Gate.',
-      status: 'waiting_approval',
-    });
+      const stepData = await stepRes.json();
 
-    // Trigger Approval Modal
-    setPendingApprovalAction({
-      actionId: `act-${Date.now()}`,
-      actionType: 'CLICK',
-      targetNexusId: 'nexus-el-0',
-      targetSelector: 'button.btn-primary',
-      reasoning: `Clicking primary navigation button to fulfill goal: "${goal}"`,
-      requiresApproval: true,
-      confidenceScore: 0.96,
-      impactLevel: 'medium',
-    });
-  };
-
-  // Execute Approved Action
-  const handleApproveAction = (action: BrowserActionIntent) => {
-    setPendingApprovalAction(null);
-    updateExecutionStep(5, { status: 'completed', description: 'User approved action execution.' });
-
-    addExecutionStep({
-      stepNumber: 6,
-      phase: 'EXECUTE',
-      description: `Executing ${action.actionType} on ${action.targetNexusId || action.targetSelector}...`,
-      status: 'running',
-    });
-
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      chrome.runtime.sendMessage(
-        { type: 'EXECUTE_BROWSER_ACTION', requestId: `req-${Date.now()}`, payload: action },
-        (res) => {
-          const result = res?.payload;
-          updateExecutionStep(6, { status: 'completed', description: `Executed in ${result?.executionTimeMs || 120}ms.` });
-
-          addExecutionStep({
-            stepNumber: 7,
-            phase: 'VERIFY',
-            description: `Outcome verified: ${result?.verifiedStateChange || 'DOM mutated'}. Goal progress confirmed.`,
-            status: 'completed',
-          });
-
-          setIsAgentRunning(false);
-          addMessage({
-            role: 'agent-action',
-            content: `**Autonomous Action Completed:** ${action.actionType} on \`${action.targetNexusId}\`.\n*Outcome:* ${result?.verifiedStateChange || 'State updated'}.`,
-            actionDetails: action,
-            verificationResult: result,
-          });
-        }
-      );
-    } else {
-      setTimeout(() => {
-        updateExecutionStep(6, { status: 'completed', description: 'Executed in 145ms.' });
+      if (stepData.blocked) {
         addExecutionStep({
-          stepNumber: 7,
+          stepNumber: 3,
+          phase: 'VALIDATE',
+          description: `Blocked by Security Policy: ${stepData.reason}`,
+          status: 'failed',
+        });
+        setIsAgentRunning(false);
+        return;
+      }
+
+      const action: BrowserActionIntent = stepData.action;
+
+      addExecutionStep({
+        stepNumber: 3,
+        phase: 'DECIDE',
+        description: `Decided: ${action.actionType} on ${action.targetNexusId || action.targetSelector || 'viewport'} (${action.reasoning}).`,
+        status: 'completed',
+      });
+
+      addExecutionStep({
+        stepNumber: 4,
+        phase: 'VALIDATE',
+        description: 'Action validated against selector whitelist and zero-RCE policy.',
+        status: 'completed',
+      });
+
+      if (stepData.status === 'TASK_COMPLETED') {
+        addExecutionStep({
+          stepNumber: 5,
           phase: 'VERIFY',
-          description: 'Outcome verified: DOM state updated. Plan satisfied.',
+          description: 'Goal determined to be complete. Workflow finished successfully.',
           status: 'completed',
         });
         setIsAgentRunning(false);
-        addMessage({
-          role: 'agent-action',
-          content: `**Autonomous Action Completed:** ${action.actionType} on \`${action.targetNexusId}\`.\n*Outcome:* DOM state updated.`,
-          actionDetails: action,
-          verificationResult: {
-            actionId: action.actionId,
-            actionType: action.actionType,
-            success: true,
-            executionTimeMs: 145,
-            domChanged: true,
-            postActionUrl: 'http://localhost:5173',
-            verifiedStateChange: 'DOM_MUTATED',
-          },
+        return;
+      }
+
+      if (stepData.status === 'APPROVAL_REQUIRED') {
+        addExecutionStep({
+          stepNumber: 5,
+          phase: 'APPROVE',
+          description: `Consequential action requires user authorization (${action.impactLevel.toUpperCase()} impact).`,
+          status: 'waiting_approval',
         });
-      }, 400);
+        setPendingApprovalAction(action);
+      } else {
+        addExecutionStep({
+          stepNumber: 5,
+          phase: 'APPROVE',
+          description: 'Low-impact action auto-authorized by safety policy.',
+          status: 'completed',
+        });
+        await executeAndVerifyAction(action, sessionId, 5);
+      }
+    } catch (err: any) {
+      addExecutionStep({
+        stepNumber: 3,
+        phase: 'DECIDE',
+        description: `Error communicating with agent backend: ${err.message}`,
+        status: 'failed',
+      });
+      setIsAgentRunning(false);
     }
   };
 
-  const handleRejectAction = () => {
+  // Execute Approved Action
+  const handleApproveAction = async (action: BrowserActionIntent) => {
     setPendingApprovalAction(null);
-    updateExecutionStep(5, { status: 'failed', description: 'User declined action execution.' });
+    updateExecutionStep(5, { status: 'completed', description: 'User approved action execution.' });
+
+    if (currentSessionId) {
+      try {
+        await fetch('http://localhost:8000/api/v1/agent/approval', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: currentSessionId,
+            actionId: action.actionId,
+            approved: true,
+          }),
+        });
+      } catch (e) {
+        console.warn('[Nexus AI] Could not record approval on backend:', e);
+      }
+    }
+
+    await executeAndVerifyAction(action, currentSessionId || `sess-${Date.now()}`, 5);
+  };
+
+  const handleRejectAction = async () => {
+    const action = pendingApprovalAction;
+    setPendingApprovalAction(null);
+    updateExecutionStep(5, { status: 'failed', description: 'User declined action execution at Human Approval Gate.' });
     setIsAgentRunning(false);
+
+    if (currentSessionId && action) {
+      try {
+        await fetch('http://localhost:8000/api/v1/agent/approval', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: currentSessionId,
+            actionId: action.actionId,
+            approved: false,
+          }),
+        });
+      } catch (e) {
+        console.warn('[Nexus AI] Could not record rejection on backend:', e);
+      }
+    }
+  };
+
+  const handleCancelAgentWorkflow = async () => {
+    if (currentSessionId) {
+      try {
+        await fetch('http://localhost:8000/api/v1/agent/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: currentSessionId }),
+        });
+      } catch (e) {
+        console.warn('[Nexus AI] Could not cancel session on backend:', e);
+      }
+    }
+    setPendingApprovalAction(null);
+    setIsAgentRunning(false);
+    addExecutionStep({
+      stepNumber: 99,
+      phase: 'VERIFY',
+      description: 'Workflow cancelled by user.',
+      status: 'failed',
+    });
   };
 
   const handleSendMessage = (text: string) => {
@@ -364,6 +538,7 @@ export const App: React.FC = () => {
           {activeTabNav === 'agent' && (
             <AgentTab
               onStartAgentWorkflow={handleStartAgentWorkflow}
+              onCancelAgentWorkflow={handleCancelAgentWorkflow}
               onExecuteManualAction={(act) => setPendingApprovalAction(act)}
               onHighlightElement={handleHighlightElement}
             />

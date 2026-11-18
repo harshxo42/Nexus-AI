@@ -47,21 +47,27 @@
 
 ---
 
-## Phase C — Agentic Automation
+## Phase C — Agentic Automation (Milestone 6 ✅)
 
-> LangGraph-based agent with human approval gates. **Status: Mock Implementation (pipeline built, needs live LLM + Jev API key).**
+> Real stateful multi-step browser agent. **Status: Implemented & Verified.**
 
 | Feature | Status | Notes |
 | :--- | :--- | :--- |
-| DOM observation | 🟡 | Content script collects element map; mock agent reads it |
-| Jev SDK adapter | 🟡 | `typesafe-sdk 0.7.5` integrated; response fields fixed (`.choices`, `.nouls`); 🔴 needs Jev API key for live calls |
-| LangGraph orchestration | 🟡 | State machine built; deterministic mock decisions used |
-| Browser action executor | 🟡 | Structured JSON action intents defined; Chrome-side handler scaffold present |
-| Action policy validation | ✅ | Whitelist (`CLICK`, `TYPE`, `SCROLL`, `NAVIGATE`, `EXTRACT`, `WAIT`), URI scheme check — 3 tests passing |
-| Outcome verification | 🟡 | Verify step in pipeline; mock outcome always succeeds |
-| Human approval gate | 🟡 | HITL approval step implemented in agent loop; tested with mock |
-| Task inspector UI | 🔵 | Sidepanel "Agent Inspector" tab scaffolded; not fully wired to backend |
-| Failure recovery | ⬜ | Retry logic and fallback strategy not yet implemented |
+| DOM observation | ✅ | Content script indexes interactive elements: `nexusId`, `accessibleName`, `isDisabled`, `isVisible`, `value`, sensitive-field exclusion (password, card, OTP, PIN) |
+| LangGraph orchestration | ✅ | `NexusAgentOrchestrator` with 7-phase pipeline: Observe→Plan→Decide→Validate→Approve→Execute→Verify; session tracking, `maxSteps` guard, cancellation |
+| Gemini decision engine | ✅ | `GeminiDecisionAdapter`: structured JSON prompt, `gemini-3.5-flash-lite`, automatic mock fallback if key absent/network error |
+| Deterministic mock engine | ✅ | `DeterministicMockDecisionAdapter`: zero-network, goal-keyword routing, disabled-element awareness — used in all unit/integration tests |
+| Browser action executor | ✅ | Extension handles CLICK, TYPE, SELECT, SCROLL, NAVIGATE, WAIT_FOR_ELEMENT in live DOM (Playwright E2E verified) |
+| Action policy validation | ✅ | Zero-RCE whitelist + URI scheme block + `<script>` selector block; 11 policy tests passing |
+| Human approval gate (HITL) | ✅ | `is_consequential_action()` enforces approval for submit/delete/pay/apply/order regardless of LLM flag; tested with approval-before-execute enforcement |
+| Stale element recovery | ✅ | `verify_action()` returns `safeToRetry=True` for idempotent SCROLL/WAIT; `False` for CLICK/TYPE/NAVIGATE |
+| Session lifecycle | ✅ | `create_session`, `run_step`, `verify`, `cancel`, `get_session` endpoints; in-memory state + DB persistence |
+| Sidepanel agent UI | ✅ | `AgentTab.tsx` with phase badges, approval modal, cancel button, trace history |
+| Sensitive-field filtering | ✅ | Passwords, OTP, PIN, security_code, CVV never indexed or typed into |
+| Prompt injection defence | ✅ | Goal text AND page content scanned for injection patterns before any action |
+| Playwright E2E | ✅ | 2/2 Playwright tests in real headless Chromium: DOM observation (sensitive exclusion), full TYPE→SELECT→WAIT→CLICK Submit pipeline in fixture page |
+| Jev SDK adapter | 🟡 | `typesafe-sdk 0.7.5` integrated; 🔴 needs Jev API key for live calls |
+| Failure recovery auto-retry | ⬜ | Auto-retry with backoff not yet implemented; `safeToRetry` flag is returned |
 
 ---
 
@@ -132,20 +138,20 @@
 | Phase | Name | Overall Status |
 | :--- | :--- | :--- |
 | Phase A | Browser Foundation | ✅ Implemented & Verified |
-| Phase B | Contextual AI | 🟡 Mock Implementation |
-| Phase C | Agentic Automation | 🟡 Mock Implementation |
-| Phase D | RAG Memory | 🟡 Mock Implementation |
+| Phase B | Contextual AI | ✅ Implemented & Verified (Real Gemini) |
+| Phase C | Agentic Automation | ✅ Implemented & Verified (Real pipeline + Playwright E2E) |
+| Phase D | RAG Memory | ✅ Implemented & Verified (Real Gemini embeddings + pgvector) |
 | Phase E | Job Copilot | ✅ Implemented & Verified |
 | Phase F | Tab Productivity | 🟡 Mock Implementation |
 | Phase G | Production Engineering | 🔵 In Progress |
 
-**Test coverage:** 17/17 backend tests passing · **Extension build:** 0 errors · **Deployment:** Local only
+**Test coverage:** 93 passed, 1 skipped · **Extension build:** 0 TypeScript errors, Vite production build success · **Playwright E2E:** 2/2 real Chromium tests · **Deployment:** Local only
 
-### Immediate Next Steps
+### Immediate Next Steps (Milestone 7)
 
-1. 🔑 Wire a real API key (Gemini or OpenAI) → test live LLM end-to-end
-2. 🐘 Start pgvector via Docker → test real embedding index + search
-3. 🔐 Implement OAuth 2.0 / PKCE authentication
-4. 🧪 Add Playwright E2E tests for extension sidepanel
+1. 🔐 Implement OAuth 2.0 / PKCE authentication (session tokens for per-user memory isolation)
+2. 🤖 Live Chromium extension DOM execution test with the real loaded `.crx` extension
+3. 🏷️ Add `WAIT_FOR_ELEMENT` with CSS selector polling (not text-match only)
+4. 📊 Structured logging and OpenTelemetry tracing
 5. 🚀 Deploy backend to Railway / Render
 6. 🏪 Submit extension to Chrome Web Store

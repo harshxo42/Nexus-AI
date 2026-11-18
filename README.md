@@ -1,8 +1,9 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-82%20passed%20%7C%201%20skipped-brightgreen)
+![Tests](https://img.shields.io/badge/tests-94%20passed%20%7C%201%20skipped-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
+![Playwright](https://img.shields.io/badge/Playwright-Chromium%20E2E-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/YOUR_USERNAME/nexus-ai/actions/workflows/ci.yml/badge.svg)
 
@@ -81,7 +82,7 @@ npm run build
 
 ```bash
 python -m pytest backend/tests -v
-# 82 passed, 1 skipped
+# 94 passed, 1 skipped (includes 3 Playwright Chromium E2E tests)
 ```
 
 ## Project Structure

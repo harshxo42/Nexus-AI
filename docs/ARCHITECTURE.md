@@ -352,10 +352,14 @@ For full details see [`docs/SECURITY.md`](SECURITY.md).
 
 ---
 
-### ADR-005: pgvector over Pinecone
+---
+
+### ADR-006: Decision Engine Adapter Strategy & Dual-Mode Runtime
 
 **Status:** Accepted  
-**Context:** A managed vector database (Pinecone, Weaviate) would simplify ops but adds vendor lock-in and cost.  
-**Decision:** Use `pgvector` extension on a self-hosted PostgreSQL 16 instance.  
-**Rationale:** Zero added cost for a portfolio project; no vendor account required; SQL familiarity; Docker Compose makes local setup trivial; can migrate to managed Postgres (Supabase, Neon) with no code changes.  
-**Consequences:** Requires managing Postgres in production; cosine-search performance at large scale requires HNSW indexing (already configured).
+**Context:** The agentic execution pipeline requires high-quality reasoning in live browser operation while maintaining 100% deterministic, zero-network-dependency CI and local pytest execution. Furthermore, the orchestrator architecture currently implements the 7-phase state machine in Python (`NexusAgentOrchestrator`) while preparing for full LangGraph `StateGraph` integration.  
+**Decision:**
+1. Define `DecisionEngine` Protocol implemented by `GeminiDecisionAdapter` (`gemini-3.5-flash-lite`), `DeterministicMockDecisionAdapter`, and `JevDecisionAdapter`.
+2. Implement environment-aware engine resolution: in normal application runtime (uvicorn/production), the orchestrator automatically binds to `GeminiDecisionAdapter` when `GEMINI_API_KEY` is configured; under `pytest` (`PYTEST_CURRENT_TEST`), it automatically selects `DeterministicMockDecisionAdapter`.
+3. Note on LangGraph: The current orchestrator enforces the 7-phase lifecycle via a custom state machine in `backend/app/agent/langgraph_agent.py` rather than an installed `langgraph` package graph. Full `StateGraph` compilation is deferred to Milestone 7 when complex multi-agent branching and persistence checkpointers are added.
+**Consequences:** Clean separation of concerns, zero flaky test runs in CI, and clear architectural honesty regarding current state machine vs. future LangGraph graph nodes.

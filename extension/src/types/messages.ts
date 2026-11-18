@@ -3,7 +3,16 @@
  * Strict typing across Side Panel, Content Scripts, and Background Service Worker.
  */
 
-export type ActionType = 'CLICK' | 'TYPE' | 'SCROLL' | 'EXTRACT' | 'NAVIGATE';
+export type ActionType =
+  | 'CLICK'
+  | 'TYPE'
+  | 'SCROLL'
+  | 'SELECT'
+  | 'NAVIGATE'
+  | 'WAIT_FOR_ELEMENT'
+  | 'EXTRACT'
+  | 'COMPLETE'
+  | 'FAIL';
 
 export interface InteractiveElement {
   nexusId: string;
@@ -11,9 +20,12 @@ export interface InteractiveElement {
   type?: string;
   role?: string;
   text: string;
+  accessibleName?: string;
   selector: string;
   isInteractive: boolean;
   isVisible: boolean;
+  isDisabled?: boolean;
+  value?: string;
   attributes: Record<string, string>;
   boundingBox?: {
     top: number;
@@ -46,6 +58,7 @@ export interface BrowserActionIntent {
   targetNexusId?: string;
   targetSelector?: string;
   inputValue?: string;
+  timeoutMs?: number;
   reasoning: string;
   requiresApproval: boolean;
   confidenceScore: number;
@@ -88,7 +101,7 @@ export type NexusMessage =
   | { type: 'GET_SELECTED_TEXT'; requestId: string }
   | { type: 'SELECTED_TEXT_RESULT'; requestId: string; payload: { selectedText: string; pageUrl: string } }
   | { type: 'INDEX_PAGE_ELEMENTS'; requestId: string }
-  | { type: 'INDEX_PAGE_ELEMENTS_RESULT'; requestId: string; payload: { elements: InteractiveElement[] } }
+  | { type: 'INDEX_PAGE_ELEMENTS_RESULT'; requestId: string; payload: { elements: InteractiveElement[]; url: string; title: string } }
   | { type: 'EXECUTE_BROWSER_ACTION'; requestId: string; payload: BrowserActionIntent }
   | { type: 'BROWSER_ACTION_RESULT'; requestId: string; payload: ActionVerificationResult }
   | { type: 'HIGHLIGHT_ELEMENT'; payload: { nexusId: string; highlight: boolean } }

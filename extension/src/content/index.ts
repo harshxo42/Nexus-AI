@@ -69,7 +69,8 @@ function extractPageContext(): PageContext {
 // Index actionable elements with data-nexus-id
 function indexInteractiveElements(): InteractiveElement[] {
   const elements: InteractiveElement[] = [];
-  const selector = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="menuitem"]';
+  const selector =
+    'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="combobox"], [role="menuitem"], [role="checkbox"], [role="radio"]';
   const nodes = Array.from(document.querySelectorAll(selector)) as HTMLElement[];
 
   let index = 0;
@@ -86,13 +87,30 @@ function indexInteractiveElements(): InteractiveElement[] {
 
     if (!isVisible) continue;
 
-    // Security Gatekeeper: Never index or touch sensitive inputs (passwords, credit cards, SSNs, secrets)
+    // Security Gatekeeper: Never index or touch sensitive inputs (passwords, credit cards, SSNs, secrets, OTPs)
     const inputType = (node.getAttribute('type') || '').toLowerCase();
-    const sensitiveTokens = ['password', 'card', 'cvv', 'cvc', 'ssn', 'secret', 'token', 'passcode'];
+    const sensitiveTokens = [
+      'password',
+      'card',
+      'cvv',
+      'cvc',
+      'cvn',
+      'ssn',
+      'secret',
+      'token',
+      'passcode',
+      'otp',
+      'pin',
+      'credit_card',
+      'account_number',
+      'auth',
+      'security_code',
+    ];
     const nameAttr = (node.getAttribute('name') || '').toLowerCase();
     const autocompleteAttr = (node.getAttribute('autocomplete') || '').toLowerCase();
     const idAttr = (node.getAttribute('id') || '').toLowerCase();
     const ariaLabel = (node.getAttribute('aria-label') || '').toLowerCase();
+    const placeholder = (node.getAttribute('placeholder') || '').toLowerCase();
 
     const isSensitive =
       inputType === 'password' ||
@@ -101,22 +119,51 @@ function indexInteractiveElements(): InteractiveElement[] {
           autocompleteAttr.includes(t) ||
           nameAttr.includes(t) ||
           idAttr.includes(t) ||
-          ariaLabel.includes(t)
+          ariaLabel.includes(t) ||
+          placeholder.includes(t)
       );
 
     if (isSensitive) {
       continue;
     }
 
-    const nexusId = `nexus-el-${index++}`;
-    node.setAttribute('data-nexus-id', nexusId);
+    // Reuse existing data-nexus-id if present to keep identity stable across re-scans
+    let nexusId = node.getAttribute('data-nexus-id');
+    if (!nexusId) {
+      nexusId = `nexus-el-${index++}`;
+      node.setAttribute('data-nexus-id', nexusId);
+    } else {
+      index++;
+    }
 
     const tagName = node.tagName.toLowerCase();
     const role = node.getAttribute('role') || undefined;
-    const text = (node.innerText || node.getAttribute('aria-label') || node.getAttribute('placeholder') || node.getAttribute('value') || '')
+    const accessibleName = (
+      node.getAttribute('aria-label') ||
+      node.getAttribute('title') ||
+      node.getAttribute('placeholder') ||
+      node.innerText ||
+      node.getAttribute('value') ||
+      ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100);
+
+    const text = (node.innerText || node.getAttribute('value') || accessibleName)
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 80);
+
+    const isDisabled =
+      node.hasAttribute('disabled') ||
+      (node as any).disabled === true ||
+      node.getAttribute('aria-disabled') === 'true';
+
+    let currentValue: string | undefined = undefined;
+    if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
+      currentValue = node.value;
+    }
 
     const attributes: Record<string, string> = {};
     if (node.id) attributes['id'] = node.id;
@@ -130,12 +177,15 @@ function indexInteractiveElements(): InteractiveElement[] {
     elements.push({
       nexusId,
       tagName,
-      type: inputType,
+      type: inputType || undefined,
       role,
       text,
+      accessibleName,
       selector: pathSelector,
-      isInteractive: true,
+      isInteractive: !isDisabled,
       isVisible: true,
+      isDisabled,
+      value: currentValue,
       attributes,
       boundingBox: {
         top: Math.round(rect.top + window.scrollY),
@@ -152,9 +202,12 @@ function indexInteractiveElements(): InteractiveElement[] {
 }
 
 function computeSelector(el: HTMLElement): string {
-  if (el.id) return `#${el.id}`;
+  if (el.id) return `#${CSS.escape(el.id)}`;
   const tagName = el.tagName.toLowerCase();
-  const classes = Array.from(el.classList).slice(0, 2).map((c) => `.${c}`).join('');
+  const classes = Array.from(el.classList)
+    .slice(0, 2)
+    .map((c) => `.${CSS.escape(c)}`)
+    .join('');
   return `${tagName}${classes}`;
 }
 
@@ -183,8 +236,12 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         if (!targetElement) {
           throw new Error(`Target element not found: ${action.targetNexusId || action.targetSelector}`);
         }
+        if (targetElement.hasAttribute('disabled') || (targetElement as any).disabled) {
+          throw new Error(`Cannot click disabled element: ${action.targetNexusId || action.targetSelector}`);
+        }
+
         targetElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 150));
 
         // Highlight briefly for user visibility
         highlightElement(targetElement, true);
@@ -195,7 +252,7 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         targetElement.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
         targetElement.click();
 
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 250));
         highlightElement(targetElement, false);
         break;
       }
@@ -207,6 +264,10 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         if (!(targetElement instanceof HTMLInputElement || targetElement instanceof HTMLTextAreaElement)) {
           throw new Error(`Target element is not an input or textarea: ${targetElement.tagName}`);
         }
+        const typeAttr = (targetElement.getAttribute('type') || '').toLowerCase();
+        if (typeAttr === 'password') {
+          throw new Error('Security Violation: Automated typing into password fields is strictly forbidden.');
+        }
 
         targetElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
         targetElement.focus();
@@ -215,13 +276,45 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         targetElement.value = valueToType;
         targetElement.dispatchEvent(new Event('input', { bubbles: true }));
         targetElement.dispatchEvent(new Event('change', { bubbles: true }));
+        targetElement.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+        domChanged = true;
+        break;
+      }
+
+      case 'SELECT': {
+        if (!targetElement) {
+          throw new Error(`Target select dropdown not found: ${action.targetNexusId || action.targetSelector}`);
+        }
+        if (!(targetElement instanceof HTMLSelectElement)) {
+          throw new Error(`Target element is not a <select> element: ${targetElement.tagName}`);
+        }
+
+        const valueToSelect = action.inputValue || '';
+        let matched = false;
+        for (let i = 0; i < targetElement.options.length; i++) {
+          const opt = targetElement.options[i];
+          if (opt.value === valueToSelect || opt.text.toLowerCase().includes(valueToSelect.toLowerCase())) {
+            targetElement.selectedIndex = i;
+            matched = true;
+            break;
+          }
+        }
+        if (!matched && targetElement.options.length > 0) {
+          targetElement.value = valueToSelect;
+        }
+
+        targetElement.dispatchEvent(new Event('input', { bubbles: true }));
+        targetElement.dispatchEvent(new Event('change', { bubbles: true }));
+        domChanged = true;
         break;
       }
 
       case 'SCROLL': {
         const direction = (action.inputValue || 'down').toLowerCase();
         const distance = 400;
-        if (direction === 'top') {
+        if (targetElement) {
+          targetElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else if (direction === 'top') {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         } else if (direction === 'bottom') {
           window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
@@ -230,7 +323,36 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         } else {
           window.scrollBy({ top: distance, behavior: 'smooth' });
         }
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 250));
+        domChanged = true;
+        break;
+      }
+
+      case 'WAIT_FOR_ELEMENT': {
+        const timeout = action.timeoutMs || 4000;
+        const selectorToWait = action.targetSelector || (action.targetNexusId ? `[data-nexus-id="${action.targetNexusId}"]` : '');
+        if (!selectorToWait && !action.inputValue) {
+          throw new Error('WAIT_FOR_ELEMENT requires targetSelector, targetNexusId, or text in inputValue.');
+        }
+
+        const waitStart = performance.now();
+        let found = false;
+
+        while (performance.now() - waitStart < timeout) {
+          if (selectorToWait && document.querySelector(selectorToWait)) {
+            found = true;
+            break;
+          }
+          if (action.inputValue && document.body.innerText.includes(action.inputValue)) {
+            found = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+
+        if (!found) {
+          throw new Error(`Timeout after ${timeout}ms waiting for element: ${selectorToWait || action.inputValue}`);
+        }
         domChanged = true;
         break;
       }
@@ -245,15 +367,28 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         break;
       }
 
+      case 'COMPLETE':
+      case 'EXTRACT': {
+        // No-op observation/completion
+        break;
+      }
+
       default:
         throw new Error(`Unsupported action type: ${action.actionType}`);
     }
 
     // Allow settling time for mutations
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 250));
     observer.disconnect();
 
     const executionTimeMs = Math.round(performance.now() - startTime);
+    const verifiedStateChange =
+      window.location.href !== initialUrl
+        ? 'URL_CHANGED'
+        : domChanged
+        ? 'DOM_MUTATED'
+        : 'STATE_STATIC';
+
     return {
       actionId: action.actionId,
       actionType: action.actionType,
@@ -261,7 +396,7 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
       executionTimeMs,
       domChanged,
       postActionUrl: window.location.href,
-      verifiedStateChange: window.location.href !== initialUrl ? 'URL_CHANGED' : domChanged ? 'DOM_MUTATED' : 'STATE_STATIC',
+      verifiedStateChange,
     };
   } catch (err: unknown) {
     observer.disconnect();
@@ -275,6 +410,7 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
       error: errorMessage,
       domChanged,
       postActionUrl: window.location.href,
+      verifiedStateChange: 'ERROR',
     };
   }
 }
@@ -327,7 +463,7 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
     sendResponse({
       type: 'INDEX_PAGE_ELEMENTS_RESULT',
       requestId: message.requestId,
-      payload: { elements },
+      payload: { elements, url: window.location.href, title: document.title },
     });
     return true;
   }

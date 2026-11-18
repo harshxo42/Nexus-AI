@@ -18,8 +18,12 @@ All endpoints are prefixed with `/api/v1/` except the health check. All request 
   - [POST /api/v1/context/explain](#post-apiv1contextexplain)
   - [POST /api/v1/context/chat](#post-apiv1contextchat)
 - [Agent](#agent)
+  - [POST /api/v1/agent/session](#post-apiv1agentsession)
   - [POST /api/v1/agent/step](#post-apiv1agentstep)
   - [POST /api/v1/agent/verify](#post-apiv1agentverify)
+  - [POST /api/v1/agent/approval](#post-apiv1agentapproval)
+  - [POST /api/v1/agent/cancel](#post-apiv1agentcancel)
+  - [GET /api/v1/agent/session/{session_id}](#get-apiv1agentsessionsession_id)
 - [RAG Memory](#rag-memory)
   - [POST /api/v1/rag/index](#post-apiv1ragindex)
   - [POST /api/v1/rag/search](#post-apiv1ragsearch)
@@ -161,100 +165,197 @@ Multi-turn conversational Q&A grounded in the current page.
 
 ## Agent
 
-### POST /api/v1/agent/step
+### POST /api/v1/agent/session
 
-Advance the agentic task by one step. Returns the next proposed browser action for human approval.
+Initializes a new stateful browser agent session.
 
 **Request body:**
 ```json
 {
-  "task": "Find the cheapest flight from NYC to London next month",
-  "dom_snapshot": "<html>...</html>",
-  "url": "https://example.com",
-  "history": [
-    { "action": "NAVIGATE", "url": "https://google.com/flights", "status": "success" }
-  ],
-  "session_id": "abc-123"
+  "goal": "Search for noise cancelling headphones and add to cart",
+  "url": "https://store.example.com",
+  "title": "Example Store"
 }
 ```
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `task` | string | Yes | Natural-language user goal |
-| `dom_snapshot` | string | Yes | Redacted DOM snapshot of the active tab |
-| `url` | string | Yes | Current tab URL |
-| `history` | array | No | Previously executed actions and their outcomes |
-| `session_id` | string | No | Opaque session identifier for state continuity |
 
 **Response `200 OK`:**
 ```json
 {
-  "action": "CLICK",
-  "selector": "#search-btn",
-  "reasoning": "Click the search button to run the flight query.",
-  "plan_summary": "1. Navigate to Google Flights\n2. Enter origin and destination\n3. Click search\n4. Extract cheapest result",
-  "done": false,
-  "session_id": "abc-123"
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "goal": "Search for noise cancelling headphones and add to cart",
+  "url": "https://store.example.com",
+  "title": "Example Store",
+  "status": "INITIALIZED",
+  "createdAt": 1700000000.0
 }
 ```
 
-| Field | Type | Description |
-|---|---|---|
-| `action` | string | Whitelist action type (`CLICK`, `TYPE`, `SCROLL`, `NAVIGATE`, `EXTRACT`, `WAIT`) |
-| `selector` | string | CSS selector for the target element (omitted for `NAVIGATE`, `SCROLL`, `WAIT`) |
-| `url` | string | Target URL (only for `NAVIGATE`) |
-| `text` | string | Text to type (only for `TYPE`) |
-| `reasoning` | string | Human-readable justification shown in the approval prompt |
-| `plan_summary` | string | Full multi-step plan (informational) |
-| `done` | boolean | `true` when the agent considers the task complete |
-| `session_id` | string | Echo of the session identifier |
+---
 
-> [!NOTE]
-> **Mock behaviour:** Always returns `{ "action": "CLICK", "selector": "#mock-btn", "reasoning": "Mock step", "done": false }`.
+### POST /api/v1/agent/step
+
+Executes one cycle of the Observe → Plan → Decide → Validate → Approve lifecycle.
+
+**Request body:**
+```json
+{
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "goal": "Search for headphones",
+  "url": "https://store.example.com",
+  "title": "Example Store",
+  "cleanedText": "Search our catalog...",
+  "elements": [
+    {
+      "nexusId": "nexus-el-0",
+      "tagName": "input",
+      "selector": "#search-bar",
+      "type": "text",
+      "isInteractive": true,
+      "isVisible": true,
+      "isDisabled": false,
+      "accessibleName": "Search products"
+    }
+  ]
+}
+```
+
+**Response `200 OK` (when approval required for consequential action):**
+```json
+{
+  "success": true,
+  "status": "APPROVAL_REQUIRED",
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "action": {
+    "actionId": "gemini-act-1700000001",
+    "actionType": "CLICK",
+    "targetNexusId": "nexus-el-2",
+    "targetSelector": "#submit-order",
+    "reasoning": "Submit order transaction",
+    "requiresApproval": true,
+    "confidenceScore": 0.94,
+    "impactLevel": "high"
+  },
+  "trace": [ ... ]
+}
+```
+
+**Response `200 OK` (when low-impact action is auto-authorized):**
+```json
+{
+  "success": true,
+  "status": "DISPATCH_AUTHORIZED",
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "action": {
+    "actionId": "gemini-act-1700000002",
+    "actionType": "TYPE",
+    "targetNexusId": "nexus-el-0",
+    "targetSelector": "#search-bar",
+    "inputValue": "Headphones",
+    "reasoning": "Input query into search bar",
+    "requiresApproval": false,
+    "confidenceScore": 0.98,
+    "impactLevel": "low"
+  },
+  "trace": [ ... ]
+}
+```
+
+---
+
+### POST /api/v1/agent/approval
+
+Records user explicit approval or rejection for a gated action.
+
+**Request body:**
+```json
+{
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "actionId": "gemini-act-1700000001",
+  "approved": true
+}
+```
+
+**Response `200 OK`:**
+```json
+{
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "actionId": "gemini-act-1700000001",
+  "approved": true,
+  "status": "APPROVED"
+}
+```
 
 ---
 
 ### POST /api/v1/agent/verify
 
-Verify the outcome of an executed action. Called after the content script performs the action.
+Evaluates post-action browser state and updates session trace.
 
 **Request body:**
 ```json
 {
-  "expected_outcome": "Search results page is visible",
-  "dom_snapshot": "<html>...</html>",
-  "url": "https://example.com/results",
-  "action": "CLICK",
-  "session_id": "abc-123"
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "actionId": "gemini-act-1700000001",
+  "actionType": "CLICK",
+  "success": true,
+  "executionTimeMs": 45,
+  "domChanged": true,
+  "verifiedStateChange": "DOM_MUTATED"
 }
 ```
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `expected_outcome` | string | Yes | Natural-language description of what should have happened |
-| `dom_snapshot` | string | Yes | Post-action DOM snapshot |
-| `url` | string | Yes | Current URL after the action |
-| `action` | string | Yes | The action that was executed |
-| `session_id` | string | No | Session identifier |
 
 **Response `200 OK`:**
 ```json
 {
-  "verified": true,
-  "confidence": 0.92,
-  "observation": "The DOM contains search result cards; the action succeeded.",
-  "session_id": "abc-123"
+  "status": "VERIFIED",
+  "actionId": "gemini-act-1700000001",
+  "actionType": "CLICK",
+  "success": true,
+  "postActionState": "DOM_MUTATED",
+  "verified": true
 }
 ```
 
-| Field | Type | Description |
-|---|---|---|
-| `verified` | boolean | Whether the outcome matches the expectation |
-| `confidence` | float | LLM confidence score (0.0–1.0) |
-| `observation` | string | Supporting reasoning from the LLM |
+---
 
-> [!NOTE]
-> **Mock behaviour:** Always returns `{ "verified": true, "confidence": 1.0, "observation": "Mock verification." }`.
+### POST /api/v1/agent/cancel
+
+Safely terminates an active agent session and halts subsequent steps.
+
+**Request body:**
+```json
+{
+  "sessionId": "sess-a1b2c3d4e5f6"
+}
+```
+
+**Response `200 OK`:**
+```json
+{
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "success": true,
+  "status": "CANCELLED"
+}
+```
+
+---
+
+### GET /api/v1/agent/session/{session_id}
+
+Retrieves full status and step history of a specific agent session.
+
+**Response `200 OK`:**
+```json
+{
+  "sessionId": "sess-a1b2c3d4e5f6",
+  "goal": "Search for noise cancelling headphones",
+  "url": "https://store.example.com",
+  "title": "Example Store",
+  "status": "RUNNING",
+  "currentStep": 3,
+  "stepHistory": [ ... ]
+}
+```
 
 ---
 

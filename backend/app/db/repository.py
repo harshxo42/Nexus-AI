@@ -250,10 +250,87 @@ async def update_action_approval(
             execution_status="executed" if approved else "rejected",
             verification_result=verification_result or ("User approved" if approved else "User rejected"),
         )
-        .returning(ActionTraceModel)
     )
-    res = await db.execute(stmt)
+    await db.execute(stmt)
+    await db.flush()
+    res = await db.execute(select(ActionTraceModel).where(ActionTraceModel.action_id == action_id))
     return res.scalar_one_or_none()
+
+
+async def get_agent_session(
+    db: AsyncSession,
+    session_id: str,
+) -> Optional[Dict[str, Any]]:
+    res = await db.execute(select(AgentSessionModel).where(AgentSessionModel.session_id == session_id))
+    session = res.scalar_one_or_none()
+    if not session:
+        return None
+
+    traces_res = await db.execute(
+        select(ActionTraceModel)
+        .where(ActionTraceModel.session_id == session_id)
+        .order_by(ActionTraceModel.id)
+    )
+    traces = traces_res.scalars().all()
+
+    return {
+        "session_id": session.session_id,
+        "goal": session.goal,
+        "url": session.url,
+        "title": session.title,
+        "status": session.status,
+        "created_at": session.created_at.isoformat() if session.created_at else None,
+        "actions": [
+            {
+                "action_id": a.action_id,
+                "action_type": a.action_type,
+                "target_selector": a.target_selector,
+                "target_nexus_id": a.target_nexus_id,
+                "input_value": a.input_value,
+                "reasoning": a.reasoning,
+                "requires_approval": a.requires_approval,
+                "approved_by_user": a.approved_by_user,
+                "execution_status": a.execution_status,
+                "verification_result": a.verification_result,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in traces
+        ],
+    }
+
+
+async def update_agent_session_status(
+    db: AsyncSession,
+    session_id: str,
+    status: str,
+) -> bool:
+    stmt = (
+        update(AgentSessionModel)
+        .where(AgentSessionModel.session_id == session_id)
+        .values(status=status)
+    )
+    await db.execute(stmt)
+    await db.flush()
+    return True
+
+
+async def update_action_trace_execution(
+    db: AsyncSession,
+    action_id: str,
+    execution_status: str,
+    verification_result: str,
+) -> bool:
+    stmt = (
+        update(ActionTraceModel)
+        .where(ActionTraceModel.action_id == action_id)
+        .values(
+            execution_status=execution_status,
+            verification_result=verification_result,
+        )
+    )
+    await db.execute(stmt)
+    await db.flush()
+    return True
 
 
 async def save_job_analysis(

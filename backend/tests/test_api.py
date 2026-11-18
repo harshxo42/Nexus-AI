@@ -202,3 +202,93 @@ async def test_rag_index_and_search():
     res_search = await search_memory(search_req)
     assert len(res_search.results) >= 1
     assert res_search.embedding_provider in ("gemini", "deterministic_mock")
+
+
+def test_agent_session_and_step_api():
+    """Agent session creation and step execution API endpoint verification."""
+    from backend.app.api.v1.agent import (
+        create_agent_session,
+        execute_agent_step,
+        AgentSessionCreateRequest,
+        AgentStepRequest,
+    )
+    sess_req = AgentSessionCreateRequest(
+        goal="Find documentation and click getting started",
+        url="https://example.com/docs",
+        title="Example Docs",
+    )
+    sess_res = create_agent_session(sess_req)
+    assert sess_res["sessionId"].startswith("sess-")
+    assert sess_res["status"] == "INITIALIZED"
+
+    step_req = AgentStepRequest(
+        sessionId=sess_res["sessionId"],
+        goal="Click the getting started link",
+        url="https://example.com/docs",
+        title="Example Docs",
+        elements=[
+            {
+                "nexusId": "nexus-el-docs",
+                "tagName": "a",
+                "text": "Getting Started",
+                "selector": "a.getting-started",
+                "isInteractive": True,
+                "isVisible": True,
+            }
+        ],
+    )
+    step_res = execute_agent_step(step_req)
+    assert step_res["success"] is True
+    assert step_res["action"]["actionType"] == "CLICK"
+
+
+def test_agent_approval_and_verification_api():
+    """Agent action approval and post-execution verification API endpoints."""
+    from backend.app.api.v1.agent import (
+        handle_action_approval,
+        verify_agent_action,
+        ActionApprovalRequest,
+        ActionVerificationRequest,
+    )
+    appr_req = ActionApprovalRequest(
+        sessionId="sess-test-appr",
+        actionId="act-test-1",
+        approved=True,
+    )
+    appr_res = handle_action_approval(appr_req)
+    assert appr_res["status"] == "APPROVED"
+    assert appr_res["approved"] is True
+
+    verify_req = ActionVerificationRequest(
+        sessionId="sess-test-appr",
+        actionId="act-test-1",
+        actionType="CLICK",
+        success=True,
+        executionTimeMs=120,
+        domChanged=True,
+        verifiedStateChange="DOM_MUTATED",
+    )
+    verify_res = verify_agent_action(verify_req)
+    assert verify_res["status"] == "VERIFIED"
+    assert verify_res["postActionState"] == "DOM_MUTATED"
+
+
+def test_agent_cancel_and_get_session_api():
+    """Agent cancellation and session retrieval API endpoints."""
+    from backend.app.api.v1.agent import (
+        create_agent_session,
+        cancel_agent_session,
+        get_agent_session_details,
+        AgentSessionCreateRequest,
+        AgentCancelRequest,
+    )
+    sess = create_agent_session(AgentSessionCreateRequest(goal="Test goal", url="https://example.com"))
+    sess_id = sess["sessionId"]
+
+    cancel_res = cancel_agent_session(AgentCancelRequest(sessionId=sess_id))
+    assert cancel_res["status"] == "CANCELLED"
+
+    details = get_agent_session_details(sess_id)
+    assert details["session_id"] == sess_id or details.get("sessionId") == sess_id
+    assert details["status"] == "cancelled" or details["status"] == "CANCELLED"
+

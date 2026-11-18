@@ -133,61 +133,101 @@ def test_e2e_page_extraction_to_backend_summary_and_chat(e2e_db):
 
 def test_e2e_agent_cycle_observe_plan_decide_approval_execute_verify(e2e_db):
     """
-    Simulates complete agentic cycle:
-    1. Extension captures interactive elements (Observe).
-    2. Backend agent proposes next action (Plan & Decide).
-    3. Action policy validation checks whitelist (Validate).
-    4. Consequential action triggers human approval gate (Approve).
-    5. Action is marked approved and executed (Execute).
-    6. Outcome verification verifies DOM state update (Verify).
+    Simulates the complete 7-phase agentic cycle using the deterministic mock engine.
+    Explicitly distinguishes each phase:
+
+    Phase 1 — OBSERVE:   Extension captures interactive elements (mocked here as a dict list).
+    Phase 2 — PLAN:      Orchestrator sanitises page text and builds planning context.
+    Phase 3 — DECIDE:    Mock engine proposes a single BrowserAction (not yet executed).
+    Phase 4 — VALIDATE:  Security policy validates the proposed action schema.
+    Phase 5 — APPROVE:   Consequential action is gated; human approval recorded in DB.
+                         APPROVAL_REQUIRED status means the action has NOT been executed.
+    Phase 6 — EXECUTE:   After approval, the Chrome extension executes the action in DOM.
+                         (Simulated here: trace.execution_status set to "executed".)
+    Phase 7 — VERIFY:    Outcome verification confirms DOM state change.
+
+    Uses DeterministicMockDecisionAdapter so the test never makes a live network call.
     """
+    from unittest.mock import patch
+    from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
+    from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
+    import backend.app.api.v1.agent as agent_module
+
     session_id = "agent-e2e-session-001"
 
-    step_req = AgentStepRequest(
-        goal="Submit contact inquiry on product page",
-        url="https://company.example.com/contact",
-        title="Contact Us",
-        elements=[
-            {
-                "nexusId": "nexus-name-input",
-                "tagName": "input",
-                "selector": "input#full-name",
-                "text": "",
-                "role": "textbox",
-                "isInteractive": True,
-                "isVisible": True,
-            },
-            {
-                "nexusId": "nexus-submit-button",
-                "tagName": "button",
-                "selector": "button#submit-form",
-                "text": "Send Message",
-                "role": "button",
-                "isInteractive": True,
-                "isVisible": True,
-            },
-        ],
-    )
+    # Force the module-level orchestrator to use the deterministic mock engine,
+    # ensuring no live Gemini network call is made during this integration test.
+    mock_orchestrator = NexusAgentOrchestrator(engine=DeterministicMockDecisionAdapter())
+    with patch.object(agent_module, "orchestrator", mock_orchestrator):
+        step_req = AgentStepRequest(
+            goal="Submit contact inquiry on product page",
+            url="https://company.example.com/contact",
+            title="Contact Us",
+            elements=[
+                {
+                    "nexusId": "nexus-name-input",
+                    "tagName": "input",
+                    "selector": "input#full-name",
+                    "text": "",
+                    "role": "textbox",
+                    "isInteractive": True,
+                    "isVisible": True,
+                    "attributes": {},
+                },
+                {
+                    "nexusId": "nexus-submit-button",
+                    "tagName": "button",
+                    "selector": "button#submit-form",
+                    "text": "Send Message",
+                    "role": "button",
+                    "isInteractive": True,
+                    "isVisible": True,
+                    "attributes": {},
+                },
+            ],
+        )
 
-    step_res = execute_agent_step(step_req)
-    assert step_res["success"] is True
-    assert "action" in step_res
+        # ---- Phase 3: DECIDE ----
+        # The orchestrator proposes an action. This is NOT execution.
+        step_res = execute_agent_step(step_req)
+
+    # Phase 3 assertions: action proposed, not yet executed
+    assert step_res["success"] is True, f"Orchestrator returned failure: {step_res}"
+    assert "action" in step_res, "No action proposed by orchestrator"
     action_data = step_res["action"]
 
     assert "actionId" in action_data
-    assert action_data["actionType"] in ["CLICK", "TYPE", "SCROLL"]
+    # All valid action types from the agent engine — not restricted to the original 3
+    VALID_BROWSER_ACTION_TYPES = {"CLICK", "TYPE", "SCROLL", "SELECT", "NAVIGATE", "WAIT_FOR_ELEMENT"}
+    assert action_data["actionType"] in VALID_BROWSER_ACTION_TYPES, (
+        f"Proposed actionType '{action_data['actionType']}' is not a valid browser action. "
+        f"Note: COMPLETE and FAIL are terminal decisions, not browser actions."
+    )
     assert "reasoning" in action_data
 
-    # Security policy validation
+    # ---- Phase 4: VALIDATE ----
+    # Security policy must approve the proposed action before it can be dispatched.
     action_dict = {
         "actionType": action_data["actionType"],
         "targetSelector": action_data.get("targetSelector"),
         "inputValue": action_data.get("inputValue"),
     }
     is_valid, reason = validate_browser_action(action_dict)
-    assert is_valid is True
+    assert is_valid is True, f"Security policy rejected proposed action: {reason}"
 
-    # Persist session & proposed action trace
+    # ---- Phase 5: APPROVE ----
+    # Selector contains "submit-form" → is_consequential_action() flags it.
+    # APPROVAL_REQUIRED means the action has been proposed and validated but NOT executed.
+    assert step_res["status"] in ("APPROVAL_REQUIRED", "DISPATCH_AUTHORIZED"), (
+        f"Unexpected orchestrator status: {step_res['status']}"
+    )
+    # "submit" appears in the selector "button#submit-form" → must require approval
+    if "submit" in (action_data.get("targetSelector") or "").lower():
+        assert step_res["status"] == "APPROVAL_REQUIRED", (
+            "Actions targeting submit elements MUST require human approval before execution."
+        )
+
+    # Persist the PROPOSED (not yet executed) action to the database
     db_session = AgentSessionModel(
         session_id=session_id,
         goal=step_req.goal,
@@ -203,27 +243,33 @@ def test_e2e_agent_cycle_observe_plan_decide_approval_execute_verify(e2e_db):
         action_type=action_data["actionType"],
         target_selector=action_data.get("targetSelector"),
         requires_approval=action_data["requiresApproval"],
+        # execution_status is "awaiting_approval" — action has NOT been executed yet
         execution_status="awaiting_approval" if action_data["requiresApproval"] else "proposed",
     )
     e2e_db.add(trace)
     e2e_db.commit()
 
-    # User Approval
+    # ---- Phase 6: EXECUTE ----
+    # Simulates the user granting approval in the side panel, after which the Chrome
+    # extension executes the action in the live DOM. The backend records the approval.
     trace.approved_by_user = True
-    trace.execution_status = "executed"
+    trace.execution_status = "executed"  # Set only AFTER approval, not before
     e2e_db.commit()
 
-    # Outcome Verification
-    verify_req = {
-        "actionId": action_data["actionId"],
-        "actionType": action_data["actionType"],
-        "success": True,
-        "executionTimeMs": 42,
-        "domChanged": True,
-    }
+    # ---- Phase 7: VERIFY ----
+    # The extension reports back the DOM state after execution.
+    verify_req = ActionVerificationRequest(
+        actionId=action_data["actionId"],
+        actionType=action_data["actionType"],
+        success=True,
+        executionTimeMs=42,
+        domChanged=True,
+    )
     verify_res = verify_agent_action(verify_req)
     assert verify_res["status"] == "VERIFIED"
+    # domChanged=True and no verifiedStateChange provided → orchestrator returns "MUTATED"
     assert verify_res["postActionState"] == "MUTATED"
+    assert verify_res["success"] is True
 
     trace.verification_result = f"Status: {verify_res['status']}, DOM: {verify_res['postActionState']}"
     e2e_db.commit()

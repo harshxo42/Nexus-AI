@@ -48,8 +48,61 @@ def detect_prompt_injection(text: str) -> Tuple[bool, Optional[str]]:
     return False, None
 
 # Action Whitelist and Safety Guardrails
-ALLOWED_ACTION_TYPES = {"CLICK", "TYPE", "SCROLL", "EXTRACT", "NAVIGATE"}
-DISALLOWED_SCHEMES = ("javascript:", "data:", "vbscript:", "file:")
+ALLOWED_ACTION_TYPES = {
+    "CLICK",
+    "TYPE",
+    "SCROLL",
+    "SELECT",
+    "NAVIGATE",
+    "WAIT_FOR_ELEMENT",
+    "EXTRACT",
+    "COMPLETE",
+    "FAIL",
+}
+DISALLOWED_SCHEMES = ("javascript:", "data:", "vbscript:", "file:", "blob:")
+
+CONSEQUENTIAL_KEYWORDS = (
+    "submit",
+    "apply",
+    "delete",
+    "pay",
+    "buy",
+    "purchase",
+    "order",
+    "confirm",
+    "transfer",
+    "remove",
+    "checkout",
+    "subscribe",
+    "terminate",
+)
+
+def is_consequential_action(action: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    """
+    Evaluates whether an action has irreversible or high-consequence impact
+    (e.g., submitting forms, purchasing, deleting, or transferring data).
+    Human-In-The-Loop approval MUST be enforced regardless of LLM proposed flag.
+    """
+    action_type = action.get("actionType", "")
+    impact = (action.get("impactLevel") or "").lower()
+    reasoning = (action.get("reasoning") or "").lower()
+    selector = (action.get("targetSelector") or "").lower()
+    nexus_id = (action.get("targetNexusId") or "").lower()
+    input_val = (action.get("inputValue") or "").lower()
+
+    if impact in ("high", "critical"):
+        return True, f"Action impact level '{impact}' requires explicit human approval."
+
+    combined_text = f"{selector} {nexus_id} {reasoning} {input_val}"
+    for kw in CONSEQUENTIAL_KEYWORDS:
+        if kw in combined_text:
+            return True, f"Action involves consequential operation ('{kw}') requiring explicit human approval."
+
+    if action_type == "NAVIGATE":
+        # External navigation or domain change requires approval
+        return True, "Navigation to new page context requires user authorization."
+
+    return False, None
 
 def validate_browser_action(action: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
     """
@@ -63,12 +116,24 @@ def validate_browser_action(action: Dict[str, Any]) -> Tuple[bool, Optional[str]
     # Prevent malicious navigation URLs
     if action_type == "NAVIGATE":
         target_url = (action.get("inputValue") or "").strip().lower()
+        if not target_url:
+            return False, "NAVIGATE action requires non-empty target URL."
         if any(target_url.startswith(scheme) for scheme in DISALLOWED_SCHEMES):
             return False, f"Navigation to URI scheme in '{target_url}' is strictly blocked."
 
     # Validate target selectors (prevent script tags or malicious injections)
     selector = action.get("targetSelector") or ""
-    if any(tag in selector.lower() for tag in ["<script", "javascript:", "eval("]):
+    if any(tag in selector.lower() for tag in ["<script", "javascript:", "eval(", "<iframe"]):
         return False, f"Target selector contains disallowed executable syntax: '{selector}'."
+
+    # Validate SELECT action
+    if action_type == "SELECT":
+        if not action.get("targetNexusId") and not action.get("targetSelector"):
+            return False, "SELECT action requires targetSelector or targetNexusId."
+
+    # Validate WAIT_FOR_ELEMENT
+    if action_type == "WAIT_FOR_ELEMENT":
+        if not action.get("targetSelector") and not action.get("targetNexusId") and not action.get("inputValue"):
+            return False, "WAIT_FOR_ELEMENT requires targetSelector, targetNexusId, or inputValue text."
 
     return True, None

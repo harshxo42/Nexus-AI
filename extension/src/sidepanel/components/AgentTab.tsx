@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
-import { Play, RotateCcw, Eye, ShieldCheck, CheckCircle2, Clock, AlertCircle } from 'lucide-react';
+import { Play, RotateCcw, Eye, ShieldCheck, CheckCircle2, Clock, AlertCircle, StopCircle } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
 import { BrowserActionIntent } from '../../types/messages';
 
 interface AgentTabProps {
   onStartAgentWorkflow: (goal: string) => void;
+  onCancelAgentWorkflow?: () => void;
   onExecuteManualAction: (action: BrowserActionIntent) => void;
   onHighlightElement: (nexusId: string, highlight: boolean) => void;
 }
 
 export const AgentTab: React.FC<AgentTabProps> = ({
   onStartAgentWorkflow,
+  onCancelAgentWorkflow,
   onExecuteManualAction,
   onHighlightElement,
 }) => {
@@ -28,6 +30,7 @@ export const AgentTab: React.FC<AgentTabProps> = ({
   const filteredElements = interactiveElements.filter(
     (el) =>
       el.text.toLowerCase().includes(filterQuery.toLowerCase()) ||
+      (el.accessibleName || '').toLowerCase().includes(filterQuery.toLowerCase()) ||
       el.tagName.toLowerCase().includes(filterQuery.toLowerCase()) ||
       el.nexusId.toLowerCase().includes(filterQuery.toLowerCase())
   );
@@ -47,7 +50,9 @@ export const AgentTab: React.FC<AgentTabProps> = ({
             <ShieldCheck size={14} className="text-blue-500" />
             <span>Agentic Browser Workflow</span>
           </span>
-          <span className="text-[10px] text-gray-400">HITL Protected</span>
+          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+            Observe → Plan → Decide → Validate → Approve → Execute → Verify
+          </span>
         </div>
 
         <form onSubmit={handleStart} className="space-y-2">
@@ -55,26 +60,36 @@ export const AgentTab: React.FC<AgentTabProps> = ({
             value={agentGoal}
             onChange={(e) => setAgentGoal(e.target.value)}
             disabled={isAgentRunning}
-            placeholder="E.g., Click the 'Documentation' button, scroll down, and find the API authentication section..."
+            placeholder="E.g., Find the 'Docs' link, click it, wait for the page to load, and search for 'Authentication'..."
             rows={3}
             className="w-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg p-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:border-blue-500 resize-none"
           />
 
           <div className="flex items-center space-x-2">
-            <button
-              type="submit"
-              disabled={!agentGoal.trim() || isAgentRunning}
-              className="flex-1 py-1.5 px-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors"
-            >
-              <Play size={12} />
-              <span>{isAgentRunning ? 'Running Plan...' : 'Execute Agent Plan'}</span>
-            </button>
+            {!isAgentRunning ? (
+              <button
+                type="submit"
+                disabled={!agentGoal.trim()}
+                className="flex-1 py-1.5 px-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors shadow-sm"
+              >
+                <Play size={12} />
+                <span>Execute Agent Plan</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onCancelAgentWorkflow}
+                className="flex-1 py-1.5 px-3 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors shadow-sm animate-pulse"
+              >
+                <StopCircle size={13} />
+                <span>Cancel Workflow</span>
+              </button>
+            )}
 
-            {executionSteps.length > 0 && (
+            {executionSteps.length > 0 && !isAgentRunning && (
               <button
                 type="button"
                 onClick={clearAgentState}
-                disabled={isAgentRunning}
                 className="p-1.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-lg transition-colors"
                 title="Reset workflow"
               >
@@ -88,8 +103,20 @@ export const AgentTab: React.FC<AgentTabProps> = ({
       {/* Execution Trace Stepper */}
       {executionSteps.length > 0 && (
         <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2">
-          <h3 className="text-xs font-semibold text-gray-900 dark:text-white">Execution Trace</h3>
-          <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-gray-900 dark:text-white flex items-center space-x-1.5">
+              <span>Execution Trace</span>
+              <span className="text-[10px] text-gray-400 font-normal">({executionSteps.length} steps)</span>
+            </h3>
+            {isAgentRunning && (
+              <span className="flex items-center space-x-1 text-[10px] text-blue-500 font-medium">
+                <Clock size={11} className="animate-spin" />
+                <span>Executing...</span>
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-2 max-h-72 overflow-y-auto">
             {executionSteps.map((step) => (
               <div
                 key={step.stepNumber}
@@ -98,21 +125,37 @@ export const AgentTab: React.FC<AgentTabProps> = ({
                 <div className="mt-0.5">
                   {step.status === 'completed' && <CheckCircle2 size={13} className="text-emerald-500" />}
                   {step.status === 'running' && <Clock size={13} className="text-blue-500 animate-spin" />}
-                  {step.status === 'waiting_approval' && <AlertCircle size={13} className="text-amber-500" />}
+                  {step.status === 'waiting_approval' && <AlertCircle size={13} className="text-amber-500 animate-pulse" />}
                   {step.status === 'failed' && <AlertCircle size={13} className="text-red-500" />}
                   {step.status === 'pending' && <div className="w-3 h-3 rounded-full border border-gray-300 dark:border-gray-600" />}
                 </div>
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center space-x-1.5">
-                    <span className="font-mono text-[10px] px-1 bg-gray-200 dark:bg-gray-800 rounded font-semibold text-gray-700 dark:text-gray-300">
+                    <span
+                      className={`font-mono text-[9px] px-1 py-0.2 rounded font-semibold uppercase ${
+                        step.phase === 'OBSERVE'
+                          ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300'
+                          : step.phase === 'PLAN'
+                          ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                          : step.phase === 'DECIDE'
+                          ? 'bg-cyan-100 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300'
+                          : step.phase === 'VALIDATE'
+                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                          : step.phase === 'APPROVE'
+                          ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                          : step.phase === 'EXECUTE'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-emerald-200 text-emerald-800 dark:bg-emerald-900/80 dark:text-emerald-200'
+                      }`}
+                    >
                       {step.phase}
                     </span>
                     <span className="font-medium text-gray-900 dark:text-gray-100 text-[11px] truncate">
                       Step {step.stepNumber}
                     </span>
                   </div>
-                  <p className="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">{step.description}</p>
+                  <p className="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5 leading-relaxed">{step.description}</p>
                 </div>
               </div>
             ))}
@@ -136,7 +179,7 @@ export const AgentTab: React.FC<AgentTabProps> = ({
         </div>
 
         {interactiveElements.length === 0 ? (
-          <p className="text-[11px] text-gray-400 italic">No elements indexed yet. Click "Scan Elements" above.</p>
+          <p className="text-[11px] text-gray-400 italic">No elements indexed yet. Start an agent plan to scan elements.</p>
         ) : (
           <div className="max-h-56 overflow-y-auto space-y-1.5">
             {filteredElements.slice(0, 30).map((el) => (
@@ -152,9 +195,14 @@ export const AgentTab: React.FC<AgentTabProps> = ({
                     <span className="text-[9px] uppercase px-1 py-0.2 bg-gray-100 dark:bg-gray-800 text-gray-500 rounded">
                       {el.tagName}
                     </span>
+                    {el.isDisabled && (
+                      <span className="text-[9px] uppercase px-1 py-0.2 bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 rounded">
+                        Disabled
+                      </span>
+                    )}
                   </div>
                   <p className="text-gray-700 dark:text-gray-300 truncate font-medium">
-                    {el.text || el.selector}
+                    {el.accessibleName || el.text || el.selector}
                   </p>
                 </div>
 
@@ -168,20 +216,21 @@ export const AgentTab: React.FC<AgentTabProps> = ({
                   </button>
 
                   <button
+                    disabled={el.isDisabled || isAgentRunning}
                     onClick={() =>
                       onExecuteManualAction({
-                        actionId: `act-${Date.now()}`,
-                        actionType: el.tagName === 'input' ? 'TYPE' : 'CLICK',
+                        actionId: `manual-${Date.now()}`,
+                        actionType: el.tagName === 'select' ? 'SELECT' : el.tagName === 'input' ? 'TYPE' : 'CLICK',
                         targetNexusId: el.nexusId,
                         targetSelector: el.selector,
                         inputValue: el.tagName === 'input' ? 'test query' : undefined,
-                        reasoning: `Manual trigger for element ${el.nexusId} ("${el.text}")`,
+                        reasoning: `Manual action on element ${el.nexusId} ("${el.text || el.accessibleName}")`,
                         requiresApproval: true,
                         confidenceScore: 1.0,
                         impactLevel: el.tagName === 'button' ? 'medium' : 'low',
                       })
                     }
-                    className="px-1.5 py-0.5 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-300 font-semibold rounded text-[10px] transition-colors"
+                    className="px-1.5 py-0.5 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-30 text-blue-600 dark:text-blue-300 font-semibold rounded text-[10px] transition-colors"
                   >
                     Act
                   </button>

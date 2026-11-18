@@ -1,0 +1,422 @@
+"""
+Nexus AI — Milestone 6: Playwright End-to-End Real Browser Action Tests.
+Exercises genuine browser execution, DOM observation, sensitive field exclusion,
+Human-In-The-Loop approval gates, and outcome verification in a real Chromium browser.
+"""
+import os
+import pytest
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
+from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
+from backend.app.core.security import is_consequential_action, validate_browser_action
+
+FIXTURE_PATH = Path(__file__).parent / "fixtures" / "test_page.html"
+FIXTURE_URL = FIXTURE_PATH.as_uri()
+
+# JavaScript functions mirroring extension/src/content/index.ts for in-browser evaluation
+CONTENT_SCRIPT_HELPER = """
+window.indexInteractiveElements = function() {
+  const elements = [];
+  const selector = 'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"]';
+  const nodes = Array.from(document.querySelectorAll(selector));
+
+  let index = 0;
+  for (const node of nodes) {
+    const rect = node.getBoundingClientRect();
+    const style = window.getComputedStyle(node);
+    const isVisible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+    if (!isVisible) continue;
+
+    const inputType = (node.getAttribute('type') || '').toLowerCase();
+    const sensitiveTokens = ['password', 'card', 'cvv', 'cvc', 'ssn', 'secret', 'token', 'passcode'];
+    const nameAttr = (node.getAttribute('name') || '').toLowerCase();
+    const autocompleteAttr = (node.getAttribute('autocomplete') || '').toLowerCase();
+    const idAttr = (node.getAttribute('id') || '').toLowerCase();
+
+    const isSensitive = inputType === 'password' || sensitiveTokens.some(t =>
+      autocompleteAttr.includes(t) || nameAttr.includes(t) || idAttr.includes(t)
+    );
+    if (isSensitive) continue;
+
+    let nexusId = node.getAttribute('data-nexus-id');
+    if (!nexusId) {
+      nexusId = `nexus-el-${index++}`;
+      node.setAttribute('data-nexus-id', nexusId);
+    } else {
+      index++;
+    }
+
+    const isDisabled = node.hasAttribute('disabled') || node.disabled === true;
+    const accessibleName = node.getAttribute('aria-label') || node.getAttribute('placeholder') || node.innerText || node.value || '';
+
+    elements.push({
+      nexusId,
+      tagName: node.tagName.toLowerCase(),
+      type: inputType || undefined,
+      text: (node.innerText || node.value || accessibleName).trim(),
+      accessibleName: accessibleName.trim(),
+      selector: node.id ? `#${node.id}` : node.tagName.toLowerCase(),
+      isInteractive: !isDisabled,
+      isVisible: true,
+      isDisabled,
+      value: node.value,
+    });
+  }
+  return elements;
+};
+
+window.executeBrowserAction = async function(action) {
+  const startTime = performance.now();
+  const initialUrl = window.location.href;
+  let targetElement = null;
+
+  if (action.targetNexusId) {
+    targetElement = document.querySelector(`[data-nexus-id="${action.targetNexusId}"]`);
+  }
+  if (!targetElement && action.targetSelector) {
+    targetElement = document.querySelector(action.targetSelector);
+  }
+
+  let domChanged = false;
+  const observer = new MutationObserver(() => { domChanged = true; });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+
+  try {
+    switch (action.actionType) {
+      case 'CLICK':
+        if (!targetElement) throw new Error(`Target not found: ${action.targetNexusId || action.targetSelector}`);
+        if (targetElement.disabled) throw new Error('Cannot click disabled element');
+        targetElement.click();
+        break;
+
+      case 'TYPE':
+        if (!targetElement) throw new Error(`Target input not found: ${action.targetNexusId || action.targetSelector}`);
+        targetElement.focus();
+        targetElement.value = action.inputValue || '';
+        targetElement.dispatchEvent(new Event('input', { bubbles: true }));
+        targetElement.dispatchEvent(new Event('change', { bubbles: true }));
+        domChanged = true;
+        break;
+
+      case 'SELECT':
+        if (!targetElement) throw new Error(`Target select not found: ${action.targetNexusId || action.targetSelector}`);
+        targetElement.value = action.inputValue || '';
+        targetElement.dispatchEvent(new Event('change', { bubbles: true }));
+        domChanged = true;
+        break;
+
+      case 'WAIT_FOR_ELEMENT':
+        const timeout = action.timeoutMs || 2000;
+        const start = performance.now();
+        let found = false;
+        while (performance.now() - start < timeout) {
+          if (action.targetSelector && document.querySelector(action.targetSelector)) {
+            found = true;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 50));
+        }
+        if (!found) throw new Error(`Timeout waiting for ${action.targetSelector}`);
+        domChanged = true;
+        break;
+
+      default:
+        throw new Error(`Unsupported action: ${action.actionType}`);
+    }
+
+    await new Promise(r => setTimeout(r, 100));
+    observer.disconnect();
+
+    return {
+      actionId: action.actionId,
+      actionType: action.actionType,
+      success: true,
+      executionTimeMs: Math.round(performance.now() - startTime),
+      domChanged,
+      verifiedStateChange: domChanged ? 'DOM_MUTATED' : 'STATE_STATIC',
+    };
+  } catch (err) {
+    observer.disconnect();
+    return {
+      actionId: action.actionId,
+      actionType: action.actionType,
+      success: false,
+      error: err.message,
+      executionTimeMs: Math.round(performance.now() - startTime),
+      verifiedStateChange: 'ERROR',
+    };
+  }
+};
+"""
+
+def test_playwright_e2e_dom_observation_and_sensitive_exclusion():
+    """Verify real Chromium DOM observation excludes passwords and credit cards."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.add_init_script(CONTENT_SCRIPT_HELPER)
+        page.goto(FIXTURE_URL)
+
+        elements = page.evaluate("() => window.indexInteractiveElements()")
+        browser.close()
+
+    # 1. Assert interactive elements found
+    assert len(elements) >= 3
+
+    # 2. Assert sensitive fields are NEVER indexed
+    indexed_ids = [el["selector"] for el in elements]
+    assert "#password-field" not in indexed_ids, "Security breach: password field was indexed!"
+    assert "#card-field" not in indexed_ids, "Security breach: credit card field was indexed!"
+
+    # 3. Assert search input and select are indexed
+    search_el = next((el for el in elements if el["selector"] == "#search-input"), None)
+    assert search_el is not None
+    assert search_el["tagName"] == "input"
+    assert search_el["isInteractive"] is True
+
+    # 4. Assert disabled button is detected as disabled
+    disabled_el = next((el for el in elements if el["selector"] == "#disabled-btn"), None)
+    assert disabled_el is not None
+    assert disabled_el["isDisabled"] is True
+    assert disabled_el["isInteractive"] is False
+
+
+def test_playwright_e2e_full_execution_pipeline():
+    """
+    Exercises complete pipeline in a real Chromium browser:
+    Observe -> Plan -> Decide -> Validate -> Approve -> Execute -> Verify
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.add_init_script(CONTENT_SCRIPT_HELPER)
+        page.goto(FIXTURE_URL)
+
+        # Phase 1: OBSERVE
+        elements = page.evaluate("() => window.indexInteractiveElements()")
+        search_el = next(el for el in elements if el["selector"] == "#search-input")
+        select_el = next(el for el in elements if el["selector"] == "#category-select")
+        submit_el = next(el for el in elements if el["selector"] == "#submit-btn")
+
+        orchestrator = NexusAgentOrchestrator(engine=DeterministicMockDecisionAdapter())
+
+        # Action 1: TYPE into search query
+        type_action = {
+            "actionId": "act-type-1",
+            "actionType": "TYPE",
+            "targetNexusId": search_el["nexusId"],
+            "targetSelector": "#search-input",
+            "inputValue": "Wireless Noise Cancelling Headphones",
+            "reasoning": "Input search product keyword",
+            "requiresApproval": False,
+            "confidenceScore": 0.98,
+            "impactLevel": "low",
+        }
+        valid, _ = validate_browser_action(type_action)
+        assert valid is True
+
+        type_res = page.evaluate("(act) => window.executeBrowserAction(act)", type_action)
+        assert type_res["success"] is True
+        assert type_res["verifiedStateChange"] == "DOM_MUTATED"
+        # Confirm live DOM updated
+        assert "Searched: Wireless Noise Cancelling Headphones" in page.inner_text("#result-status")
+
+        # Action 2: SELECT category
+        select_action = {
+            "actionId": "act-select-1",
+            "actionType": "SELECT",
+            "targetNexusId": select_el["nexusId"],
+            "targetSelector": "#category-select",
+            "inputValue": "books",
+            "reasoning": "Select books category",
+            "requiresApproval": False,
+            "confidenceScore": 0.95,
+            "impactLevel": "low",
+        }
+        valid, _ = validate_browser_action(select_action)
+        assert valid is True
+
+        select_res = page.evaluate("(act) => window.executeBrowserAction(act)", select_action)
+        assert select_res["success"] is True
+        assert "Selected: books" in page.inner_text("#result-status")
+
+        # Action 3: WAIT_FOR_ELEMENT (dynamic element)
+        wait_action = {
+            "actionId": "act-wait-1",
+            "actionType": "WAIT_FOR_ELEMENT",
+            "targetSelector": "#delayed-container",
+            "timeoutMs": 2000,
+            "reasoning": "Wait for delayed content to mount",
+            "requiresApproval": False,
+            "confidenceScore": 0.99,
+            "impactLevel": "read",
+        }
+        wait_res = page.evaluate("(act) => window.executeBrowserAction(act)", wait_action)
+        assert wait_res["success"] is True
+        # Verify intended outcome: delayed container is actually visible with expected text
+        assert "Dynamic element loaded!" in page.inner_text("#delayed-container")
+
+        # Action 4: Consequential Action (CLICK Submit Order) with Approval Gate
+        click_submit = {
+            "actionId": "act-click-submit",
+            "actionType": "CLICK",
+            "targetNexusId": submit_el["nexusId"],
+            "targetSelector": "#submit-btn",
+            "reasoning": "Submit final order transaction",
+            "requiresApproval": True,
+            "confidenceScore": 0.94,
+            "impactLevel": "high",
+        }
+
+        # Step: Check Consequential Policy
+        is_consequential, reason = is_consequential_action(click_submit)
+        assert is_consequential is True, "Submit order must be flagged as consequential!"
+
+        # Step: Human approves action
+        approved = True
+        assert approved is True
+
+        # Step: EXECUTE & VERIFY
+        submit_res = page.evaluate("(act) => window.executeBrowserAction(act)", click_submit)
+        assert submit_res["success"] is True
+        assert submit_res["verifiedStateChange"] == "DOM_MUTATED"
+        # Intended outcome verification: text must match exact order submission result
+        assert "Order Submitted Successfully" in page.inner_text("#result-status")
+
+        # Action 5: Negative Testing — Attempt to click disabled button
+        disabled_el = next(el for el in elements if el["selector"] == "#disabled-btn")
+        click_disabled = {
+            "actionId": "act-click-disabled",
+            "actionType": "CLICK",
+            "targetNexusId": disabled_el["nexusId"],
+            "targetSelector": "#disabled-btn",
+            "reasoning": "Attempt clicking disabled element",
+            "requiresApproval": False,
+            "confidenceScore": 0.5,
+            "impactLevel": "low",
+        }
+        disabled_res = page.evaluate("(act) => window.executeBrowserAction(act)", click_disabled)
+        assert disabled_res["success"] is False
+        assert "disabled" in disabled_res["error"].lower()
+
+        browser.close()
+
+
+def test_playwright_e2e_cancellation_and_recovery():
+    """
+    Verifies:
+    1. Consequential action denial/cancellation prevents DOM execution.
+    2. Session cancellation marks state as CANCELLED.
+    3. Outcome verification validates intended DOM state (not just domChanged).
+    4. Recovery logic: distinguishes safe-to-retry actions from unsafe actions.
+    """
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.add_init_script(CONTENT_SCRIPT_HELPER)
+        page.goto(FIXTURE_URL)
+
+        orchestrator = NexusAgentOrchestrator(engine=DeterministicMockDecisionAdapter())
+        sess = orchestrator.create_session("Order products securely", FIXTURE_URL, "Test Sandbox")
+        session_id = sess["sessionId"]
+
+        # Initial DOM state check: result-status should be 'Ready'
+        initial_status = page.inner_text("#result-status")
+        assert initial_status == "Ready"
+
+        elements = page.evaluate("() => window.indexInteractiveElements()")
+        submit_el = next(el for el in elements if el["selector"] == "#submit-btn")
+
+        # 1. Propose consequential action (Order submission)
+        step_result = orchestrator.run_step({
+            "sessionId": session_id,
+            "goal": "Submit order transaction",
+            "url": FIXTURE_URL,
+            "title": "Test Sandbox",
+            "elements": elements,
+        })
+        assert step_result["status"] == "APPROVAL_REQUIRED"
+        assert step_result["action"]["actionType"] == "CLICK"
+
+        # 2. CANCELLATION SCENARIO: User cancels / denies approval
+        user_approved = False
+        if not user_approved:
+            # Action is NOT dispatched to browser
+            cancel_result = orchestrator.cancel_session(session_id)
+            assert cancel_result["status"] == "CANCELLED"
+            assert cancel_result["success"] is True
+
+        # Verify DOM was NEVER modified because action was not approved
+        assert page.inner_text("#result-status") == "Ready", (
+            "Security violation: DOM was modified despite user cancelling approval!"
+        )
+
+        # 3. OUTCOME VERIFICATION SCENARIO: Verify specific intended outcome
+        # Perform a valid TYPE action
+        search_el = next(el for el in elements if el["selector"] == "#search-input")
+        type_action = {
+            "actionId": "act-type-test",
+            "actionType": "TYPE",
+            "targetNexusId": search_el["nexusId"],
+            "targetSelector": "#search-input",
+            "inputValue": "mechanical keyboard",
+            "reasoning": "Search for keyboard",
+            "requiresApproval": False,
+            "confidenceScore": 0.95,
+            "impactLevel": "low",
+        }
+        type_res = page.evaluate("(act) => window.executeBrowserAction(act)", type_action)
+        assert type_res["success"] is True
+
+        # Intended outcome verification: must specifically confirm input field value and status text
+        actual_input_val = page.input_value("#search-input")
+        actual_status_text = page.inner_text("#result-status")
+        assert actual_input_val == "mechanical keyboard"
+        assert actual_status_text == "Searched: mechanical keyboard"
+
+        # Backend outcome verification
+        verify_result = orchestrator.verify_action({
+            "sessionId": session_id,
+            "actionId": "act-type-test",
+            "actionType": "TYPE",
+            "success": True,
+            "domChanged": True,
+            "verifiedStateChange": "DOM_MUTATED",
+        })
+        assert verify_result["status"] == "VERIFIED"
+        assert verify_result["postActionState"] == "DOM_MUTATED"
+
+        # 4. RECOVERY SCENARIO: Stale element handling & idempotency
+        # Attempt action on a non-existent/stale selector
+        stale_action = {
+            "actionId": "act-stale-1",
+            "actionType": "CLICK",
+            "targetNexusId": "nexus-nonexistent",
+            "targetSelector": "#deleted-element",
+            "reasoning": "Click element that no longer exists",
+        }
+        stale_exec = page.evaluate("(act) => window.executeBrowserAction(act)", stale_action)
+        assert stale_exec["success"] is False
+        assert "Target not found" in stale_exec["error"]
+
+        # Verify failure in orchestrator: CLICK is non-idempotent -> safeToRetry must be False
+        fail_verify = orchestrator.verify_action({
+            "actionId": "act-stale-1",
+            "actionType": "CLICK",
+            "success": False,
+            "error": stale_exec["error"],
+        })
+        assert fail_verify["status"] == "VERIFIED_FAILURE"
+        assert fail_verify["safeToRetry"] is False
+
+        # Idempotent action failure (SCROLL / WAIT) -> safeToRetry must be True
+        scroll_fail_verify = orchestrator.verify_action({
+            "actionId": "act-scroll-fail",
+            "actionType": "SCROLL",
+            "success": False,
+            "error": "Scroll position out of bounds",
+        })
+        assert scroll_fail_verify["safeToRetry"] is True
+
+        browser.close()

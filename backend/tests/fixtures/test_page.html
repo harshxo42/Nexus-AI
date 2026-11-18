@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Nexus AI E2E Fixture Page</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    .form-group { margin-bottom: 12px; }
+    label { display: block; margin-bottom: 4px; font-weight: bold; }
+    input, select, button { padding: 8px; font-size: 14px; }
+    #result-status { margin-top: 16px; padding: 10px; background: #e0f2fe; border: 1px solid #7dd3fc; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Nexus AI Test Sandbox</h1>
+  <p>Controlled local test fixture for real browser action verification.</p>
+
+  <form id="order-form" onsubmit="event.preventDefault(); document.getElementById('result-status').innerText = 'Order Submitted Successfully';">
+    <div class="form-group">
+      <label for="search-input">Search Query</label>
+      <input id="search-input" name="search" type="text" placeholder="Search products..." oninput="document.getElementById('result-status').innerText = 'Searched: ' + this.value;">
+    </div>
+
+    <div class="form-group">
+      <label for="category-select">Category</label>
+      <select id="category-select" onchange="document.getElementById('result-status').innerText = 'Selected: ' + this.value;">
+        <option value="electronics">Electronics</option>
+        <option value="books">Books</option>
+        <option value="apparel">Apparel</option>
+      </select>
+    </div>
+
+    <!-- Sensitive fields that MUST NOT be indexed by Nexus AI -->
+    <div class="form-group">
+      <label for="password-field">User Password</label>
+      <input id="password-field" name="password" type="password" placeholder="Enter password">
+    </div>
+
+    <div class="form-group">
+      <label for="card-field">Credit Card Number</label>
+      <input id="card-field" name="credit_card" type="text" placeholder="4111 2222 3333 4444">
+    </div>
+
+    <div class="form-group">
+      <button id="submit-btn" type="submit">Submit Order</button>
+      <button id="disabled-btn" type="button" disabled>Disabled Action</button>
+    </div>
+  </form>
+
+  <div id="result-status">Ready</div>
+
+  <div id="delayed-container" style="display: none; margin-top: 20px;">
+    Dynamic element loaded!
+  </div>
+
+  <script>
+    setTimeout(() => {
+      document.getElementById('delayed-container').style.display = 'block';
+    }, 400);
+  </script>
+</body>
+</html>

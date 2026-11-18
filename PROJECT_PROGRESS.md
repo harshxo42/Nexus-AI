@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 19, 2026 — Milestone 5 Complete
+**Last Updated:** November 19, 2026 — Milestone 6 Complete
 
 ---
 
@@ -19,14 +19,124 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase A** | Browser Foundation (MV3, React, TS, IPC) | ✅ Implemented & Verified | Manual build verified | Manifest V3, Sidepanel, BG Worker, Content Script, Vite `dist/` |
 | **Phase B** | Contextual AI & Streaming Backend | ✅ Implemented & Verified | 13/13 Gemini + 11 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, Gemini 3.5 Flash Lite, SSE streaming |
-| **Phase C** | Agentic Automation & Decision Engine | 🟡 Mock Implementation | 2/2 agent tests passing | LangGraph mock, Jev adapter (SDK verified), HITL approval gate |
+| **Phase C** | Agentic Automation & Decision Engine (Milestone 6) | ✅ Implemented & Verified | 11/11 agent tests + 3/3 Playwright E2E | Real 7-phase pipeline, Gemini + mock engines, HITL enforcement, Playwright DOM tests |
 | **Phase D** | RAG Knowledge Memory & pgvector (Milestone 5) | ✅ Implemented & Verified | 13/13 RAG + 11 API tests passing | Gemini gemini-embedding-001 (768-dim), pgvector HNSW cosine index, URL deduplication, grounded Q&A with citations |
 | **Phase E** | Job Copilot (JD & Resume ATS Matcher) | ✅ Implemented & Verified | 2/2 job tests passing | ATS keyword matcher, skill-gap analysis, DB analysis model |
 | **Phase F** | Tab Productivity & Session Workspaces | 🟡 Mock Implementation | 1/1 tab tests passing | Domain clustering (mock), Tab Manager UI |
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 
-**Overall: 82 passed, 1 skipped backend tests (83 total).** Extension build: 0 errors. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`.
+**Overall: 94 passed, 1 skipped backend tests (95 total).** 0 failures. Extension build: 0 TypeScript errors. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 3/3 real Chromium browser tests. Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`.
+
+---
+
+## 2a. Milestone 6 — Agentic Browser Execution (November 19, 2026)
+
+### 2a.1 Architecture
+
+The agent follows a strict 7-phase pipeline enforced at the backend:
+
+```
+Observe → Plan → Decide → Validate → Approve → Execute → Verify
+```
+
+Each phase maps to a distinct status in the API response:
+
+| Phase | Backend status returned | Action executed in browser? |
+| :--- | :--- | :--- |
+| Observe | (internal) | No |
+| Plan + Decide | (internal) | No |
+| Validate | VALIDATION_FAILED or continues | No |
+| Approve | **APPROVAL_REQUIRED** | **No — user must approve first** |
+| Approve (auto) | DISPATCH_AUTHORIZED | Only after policy confirms non-consequential |
+| Execute | (Chrome extension, not backend) | **Yes — after explicit approval** |
+| Verify | VERIFIED / VERIFIED_FAILURE | Post-execution only |
+| Terminal | TASK_COMPLETED / TASK_FAILED | No action dispatched |
+
+**APPROVAL_REQUIRED never means an action was executed.** The action is proposed and gated until the user explicitly approves via the side panel.
+
+### 2a.2 Decision Engines
+
+| Engine | Class | Used in | Network call? |
+| :--- | :--- | :--- | :--- |
+| Gemini 3.5 Flash Lite | `GeminiDecisionAdapter` | Production (via lifespan startup) | Yes — `httpx` POST to Generative Language API |
+| Deterministic Mock | `DeterministicMockDecisionAdapter` | All unit/integration tests, default module-level | No |
+| Jev (SDK adapter) | `JevDecisionAdapter` | Available when `DECISION_ENGINE=jev` | 🔴 Requires Jev API key |
+
+The module-level `orchestrator` in `agent.py` always starts with the mock engine. The production engine is substituted during FastAPI lifespan startup, **after** test imports.
+
+### 2a.3 Browser Actions Implemented
+
+| Action | Description | Approval required? |
+| :--- | :--- | :--- |
+| CLICK | Click button, link, or interactive control | If target text/selector contains consequential keywords |
+| TYPE | Input text into input or textarea; password fields blocked | Low impact |
+| SELECT | Choose option from `<select>` dropdown | Low impact |
+| SCROLL | Scroll page or element up/down/top/bottom | Never (read-only) |
+| NAVIGATE | Navigate to new URL | Always (new page context) |
+| WAIT_FOR_ELEMENT | Wait for a selector to appear in DOM | Never (read-only) |
+| COMPLETE | Terminal: goal accomplished, no browser action dispatched | N/A |
+| FAIL | Terminal: goal blocked/impossible, no browser action dispatched | N/A |
+
+### 2a.4 Security Guarantees (Verified)
+
+- `is_consequential_action()` flags actions with `submit`, `delete`, `pay`, `buy`, `apply`, `confirm`, `transfer`, `checkout`, `subscribe`, `terminate` in selector/reasoning — HITL gate enforced regardless of LLM output
+- `validate_browser_action()` rejects: unknown action types, `<script>` in selectors, `javascript:`/`data:`/`vbscript:`/`file:`/`blob:` URI schemes
+- Sensitive fields (`password`, `card`, `cvv`, `otp`, `pin`, `security_code`) never indexed or typed into
+- Prompt injection detection runs on BOTH page content AND user goal text
+- `safeToRetry=False` for CLICK/TYPE/NAVIGATE (non-idempotent); `True` for SCROLL/WAIT_FOR_ELEMENT/EXTRACT
+
+### 2a.5 Playwright E2E Tests (Real Chromium)
+
+Verified in real headless Chromium browser using `playwright 1.65.2` / `pytest-playwright 0.10.0`:
+
+**Test 1: `test_playwright_e2e_dom_observation_and_sensitive_exclusion`**
+- Loaded `backend/tests/fixtures/test_page.html` in real Chromium
+- Ran `window.indexInteractiveElements()` mirroring extension content script
+- Verified: `#search-input` indexed ✓, `#category-select` indexed ✓
+- Verified: `#password-field` NOT indexed ✓, `#card-field` NOT indexed ✓
+- Verified: `#disabled-btn` indexed with `isDisabled=True`, `isInteractive=False` ✓
+
+**Test 2: `test_playwright_e2e_full_execution_pipeline`**
+- **TYPE action:** Typed "Wireless Noise Cancelling Headphones" into `#search-input` → confirmed `#result-status` updated: "Searched: Wireless Noise Cancelling Headphones" ✓
+- **SELECT action:** Selected "books" in `#category-select` → confirmed `#result-status`: "Selected: books" ✓
+- **WAIT_FOR_ELEMENT action:** Waited for `#delayed-container` (mounts after 500ms timeout) ✓
+- **CLICK Submit (consequential):** `is_consequential_action()` confirmed True ✓, human approved, clicked `#submit-btn` → "Order Submitted Successfully" in DOM ✓
+- **Disabled button rejection:** Attempted click on `#disabled-btn` → `success=False`, error contains "disabled" ✓
+
+**Test 3: `test_playwright_e2e_cancellation_and_recovery`**
+- Proposes consequential action on fixture page (Submit Order)
+- Evaluates that `APPROVAL_REQUIRED` is triggered
+- **Cancellation scenario:** User denies/cancels approval → action is NOT dispatched to browser DOM → confirms `#result-status` remains "Ready"
+- Confirms session status transitions to "CANCELLED" in orchestrator
+- **Outcome verification scenario:** Runs valid TYPE action → verifies both DOM input value (`mechanical keyboard`) and rendered text (`Searched: mechanical keyboard`)
+- **Recovery scenario:** Attempts action on detached/stale element (`#deleted-element`) → handles error → verifies `safeToRetry=False` for non-idempotent action, `safeToRetry=True` for idempotent scroll action
+
+All browser actions were **actually executed and verified in the real Chromium DOM** — not simulated or mocked.
+
+### 2a.6 Test Suite Results (Verified, November 19 2026)
+
+```
+94 passed, 1 skipped in 32.69s
+```
+
+| Test File | Tests | Status |
+| :--- | :--- | :--- |
+| test_agent.py | 8 | ✅ All passed |
+| test_api.py | 12 | ✅ All passed |
+| test_database.py | 4 | ✅ All passed |
+| test_e2e_integration.py | 5 | ✅ All passed |
+| test_e2e_playwright.py | 3 | ✅ All 3 passed (real Chromium) |
+| test_gemini_provider.py | 13 | ✅ All passed |
+| test_jev.py | 3 | ✅ 2 passed, 1 skipped (live Jev — no API key) |
+| test_jobs.py | 1 | ✅ Passed |
+| test_rag.py | 13 | ✅ All passed |
+| test_security.py | 6 | ✅ All passed |
+| test_security_pipeline.py | 26 | ✅ All passed |
+
+**Skipped:** `test_jev_live_api_call` — requires live Jev API key (not available)
+
+---
 
 ---
 

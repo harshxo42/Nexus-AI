@@ -1,0 +1,154 @@
+"""
+Gemini Decision Engine Adapter for Nexus AI Agent.
+Translates browser observations and user goals into structured BrowserAction intents
+using Google Gemini 3.5 Flash Lite with automatic mock fallback.
+"""
+import json
+import logging
+import time
+from typing import Optional
+from backend.app.agent.engine import DecisionEngine, AgentState, BrowserAction
+from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
+from backend.app.core.config import settings
+from backend.app.core.security import is_consequential_action
+
+logger = logging.getLogger(__name__)
+
+DECISION_SYSTEM_PROMPT = """You are Nexus AI, an autonomous browser copilot operating under a strict 7-phase execution protocol:
+Observe -> Plan -> Decide -> Validate -> Approve -> Execute -> Verify.
+
+Your role is to inspect the current webpage state and visible interactive elements, then decide the NEXT single atomic action to make progress toward the user's goal.
+
+Supported actionType values:
+- "CLICK": click a button, link, or clickable control (targetNexusId required)
+- "TYPE": input text into an input or textarea (targetNexusId and inputValue required)
+- "SELECT": choose an option in a dropdown (targetNexusId and inputValue required)
+- "SCROLL": scroll page or element (inputValue="down"|"up"|"top"|"bottom")
+- "WAIT_FOR_ELEMENT": wait for dynamic element to appear (inputValue or targetSelector)
+- "NAVIGATE": navigate to new URL (inputValue required)
+- "COMPLETE": user goal has been fully accomplished
+- "FAIL": goal is impossible or permanently blocked
+
+Strict rules:
+1. Choose targetNexusId ONLY from the provided Interactive Elements list. Do not invent element IDs.
+2. If goal is achieved, output actionType="COMPLETE".
+3. Mark impactLevel as "high" for consequential operations (submitting forms, purchasing, deleting, applying for jobs).
+4. Output STRICT JSON only without Markdown backticks or commentary.
+
+JSON schema:
+{
+  "actionType": "CLICK" | "TYPE" | "SCROLL" | "SELECT" | "NAVIGATE" | "WAIT_FOR_ELEMENT" | "COMPLETE" | "FAIL",
+  "targetNexusId": "nexus-el-X" or null,
+  "targetSelector": "selector" or null,
+  "inputValue": "text value" or null,
+  "reasoning": "brief justification",
+  "confidenceScore": 0.0 to 1.0,
+  "impactLevel": "read" | "low" | "medium" | "high"
+}
+"""
+
+class GeminiDecisionAdapter(DecisionEngine):
+    """
+    LLM-driven browser decision engine using Gemini 3.5 Flash Lite.
+    """
+
+    def __init__(self):
+        self.mock_fallback = DeterministicMockDecisionAdapter()
+
+    def decide_next_action(self, state: AgentState) -> BrowserAction:
+        if not settings.GEMINI_API_KEY:
+            logger.info("No GEMINI_API_KEY present; using DeterministicMockDecisionAdapter")
+            return self.mock_fallback.decide_next_action(state)
+
+        try:
+            return self._call_gemini_decide(state)
+        except Exception as e:
+            logger.warning("Gemini decision engine error (%s); falling back to mock adapter", str(e))
+            return self.mock_fallback.decide_next_action(state)
+
+    def _call_gemini_decide(self, state: AgentState) -> BrowserAction:
+        import httpx
+
+        # Build concise element catalog
+        elements_summary = []
+        for el in state.elements[:40]:  # Cap at 40 elements for prompt economy
+            info = f"[{el.nexusId}] <{el.tagName}> '{el.text or el.accessibleName or ''}'"
+            if el.type:
+                info += f" type={el.type}"
+            if el.isDisabled:
+                info += " [DISABLED]"
+            if el.selector:
+                info += f" sel='{el.selector}'"
+            elements_summary.append(info)
+
+        elements_str = "\n".join(elements_summary) if elements_summary else "No interactive elements found."
+
+        history_summary = []
+        for h in state.stepHistory[-5:]:
+            history_summary.append(f"Step {h.get('step')}: {h.get('actionType')} on {h.get('targetNexusId')} -> {h.get('result', 'OK')}")
+        history_str = "\n".join(history_summary) if history_summary else "No previous actions in this session."
+
+        user_prompt = (
+            f"User Goal: {state.goal}\n"
+            f"Page Title: {state.title}\n"
+            f"Page URL: {state.url}\n\n"
+            f"Recent History:\n{history_str}\n\n"
+            f"Visible Interactive Elements:\n{elements_str}\n\n"
+            "Decide the next single action. Return JSON only."
+        )
+
+        model_name = getattr(settings, "GEMINI_PRIMARY_MODEL", "gemini-3.5-flash-lite")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={settings.GEMINI_API_KEY}"
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": f"{DECISION_SYSTEM_PROMPT}\n\n{user_prompt}"}],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
+
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.post(url, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Gemini API returned HTTP {resp.status_code}: {resp.text[:200]}")
+
+            data = resp.json()
+            candidates = data.get("candidates", [])
+            if not candidates:
+                raise RuntimeError("Empty candidates returned by Gemini")
+
+            text_content = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+            parsed = json.loads(text_content.strip())
+
+        action_type = (parsed.get("actionType") or "SCROLL").upper()
+        target_nexus_id = parsed.get("targetNexusId")
+        target_selector = parsed.get("targetSelector")
+
+        # Resolve selector from element if missing
+        if target_nexus_id and not target_selector:
+            matched_el = next((el for el in state.elements if el.nexusId == target_nexus_id), None)
+            if matched_el:
+                target_selector = matched_el.selector
+
+        action_dict = {
+            "actionId": f"gemini-act-{int(time.time() * 1000)}",
+            "actionType": action_type,
+            "targetNexusId": target_nexus_id,
+            "targetSelector": target_selector,
+            "inputValue": parsed.get("inputValue"),
+            "reasoning": parsed.get("reasoning", "Decided by Gemini 3.5 Flash Lite"),
+            "confidenceScore": float(parsed.get("confidenceScore", 0.95)),
+            "impactLevel": parsed.get("impactLevel", "medium"),
+            "requiresApproval": False,
+        }
+
+        # Enforce security approval gate
+        is_consequential, reason = is_consequential_action(action_dict)
+        action_dict["requiresApproval"] = is_consequential or action_dict["impactLevel"] in ["high", "medium"]
+
+        return BrowserAction(**action_dict)

@@ -8,12 +8,43 @@ from backend.app.db.session import init_db
 
 logger = logging.getLogger(__name__)
 
+from contextlib import asynccontextmanager
+import logging
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from backend.app.core.config import settings
+from backend.app.api.v1.router import api_router
+from backend.app.db.session import init_db
+
+logger = logging.getLogger(__name__)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
         await init_db()
     except Exception as e:
         logger.warning(f"[Nexus AI] Database initialization deferred: {e}")
+
+    # Upgrade the agent orchestrator to the production decision engine.
+    # This runs only during real uvicorn startup, never during test imports.
+    try:
+        import backend.app.api.v1.agent as agent_module
+        from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
+        from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
+        from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
+
+        if settings.AI_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
+            engine = GeminiDecisionAdapter()
+            engine_name = "GeminiDecisionAdapter"
+        else:
+            engine = DeterministicMockDecisionAdapter()
+            engine_name = "DeterministicMockDecisionAdapter"
+
+        agent_module.orchestrator = NexusAgentOrchestrator(engine=engine)
+        logger.info(f"[Nexus AI] Agent orchestrator initialized with {engine_name}")
+    except Exception as e:
+        logger.warning(f"[Nexus AI] Agent orchestrator upgrade deferred: {e}")
+
     yield
 
 app = FastAPI(
