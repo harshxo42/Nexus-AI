@@ -292,3 +292,31 @@ def test_agent_cancel_and_get_session_api():
     assert details["session_id"] == sess_id or details.get("sessionId") == sess_id
     assert details["status"] == "cancelled" or details["status"] == "CANCELLED"
 
+
+def test_agent_checkpoint_api():
+    """Agent LangGraph checkpoint state retrieval API endpoint."""
+    from backend.app.api.v1.agent import (
+        create_agent_session,
+        execute_agent_step,
+        get_session_checkpoint_details,
+        AgentSessionCreateRequest,
+        AgentStepRequest,
+    )
+    sess = create_agent_session(AgentSessionCreateRequest(goal="Search products", url="https://store.example.com"))
+    sess_id = sess["sessionId"]
+
+    step_req = AgentStepRequest(
+        sessionId=sess_id,
+        goal="Search products",
+        url="https://store.example.com",
+        elements=[
+            {"nexusId": "n-1", "tagName": "input", "selector": "#q", "isInteractive": True, "isVisible": True}
+        ],
+    )
+    execute_agent_step(step_req)
+
+    checkpoint = get_session_checkpoint_details(sess_id)
+    assert checkpoint is not None
+    assert "values" in checkpoint
+    assert checkpoint["values"]["sessionId"] == sess_id
+

@@ -1,37 +1,49 @@
+"""
+Nexus AI — LangGraph Agent Orchestrator.
+
+Genuine LangGraph orchestration engine coordinating the multi-step browser agent:
+Observe -> Plan -> Decide -> Validate -> Approve -> Execute -> Verify
+
+Key Capabilities:
+- Genuine LangGraph StateGraph execution with typed nodes and conditional edges
+- Durable checkpointing via LangGraph MemorySaver
+- Human-in-the-loop interruption via langgraph.types.interrupt
+- Resumption with langgraph.types.Command(resume=...)
+- Policy enforcement (Zero-RCE, disallowed URI schemes, PII sanitization, prompt injection defense)
+- Idempotency-aware outcome verification and safe recovery
+"""
 import os
-from typing import Dict, Any, List, Optional
 import time
 import uuid
 import logging
+from typing import Dict, Any, List, Optional
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+
 from backend.app.agent.engine import AgentState, BrowserAction, DecisionEngine, InteractiveElement
 from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
 from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
 from backend.app.agent.jev_adapter import JevDecisionAdapter
-from backend.app.core.security import (
-    sanitize_pii,
-    detect_prompt_injection,
-    validate_browser_action,
-    is_consequential_action,
-)
+from backend.app.agent.graph import build_nexus_state_graph, AgentGraphState
 from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+
 class NexusAgentOrchestrator:
     """
-    Agentic Workflow Engine enforcing:
+    Real LangGraph-orchestrated browser agent coordinating the 7-phase execution protocol:
     Observe -> Plan -> Decide -> Validate -> Approve -> Execute -> Verify
     """
 
-    def __init__(self, engine: Optional[DecisionEngine] = None):
+    def __init__(self, engine: Optional[DecisionEngine] = None, checkpointer: Optional[Any] = None):
         if engine:
             self.engine = engine
         elif settings.DECISION_ENGINE == "jev":
             self.engine = JevDecisionAdapter()
         elif settings.AI_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
-            # In test environments (under pytest), use DeterministicMockDecisionAdapter
-            # for fast, deterministic unit/integration testing without network timeouts.
-            # In normal application runtime (production / uvicorn), use GeminiDecisionAdapter.
+            # Under pytest, default to DeterministicMockDecisionAdapter for fast, deterministic tests
             if os.getenv("PYTEST_CURRENT_TEST"):
                 self.engine = DeterministicMockDecisionAdapter()
             else:
@@ -39,9 +51,12 @@ class NexusAgentOrchestrator:
         else:
             self.engine = DeterministicMockDecisionAdapter()
 
+        self.checkpointer = checkpointer if checkpointer is not None else MemorySaver()
+        self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
         self.active_sessions: Dict[str, AgentState] = {}
 
     def create_session(self, goal: str, url: str, title: Optional[str] = None) -> Dict[str, Any]:
+        """Initializes a new stateful agent session with unique thread ID."""
         session_id = f"sess-{uuid.uuid4().hex[:12]}"
         state = AgentState(
             sessionId=session_id,
@@ -55,209 +70,190 @@ class NexusAgentOrchestrator:
             "sessionId": session_id,
             "goal": goal,
             "url": url,
-            "title": title,
+            "title": title or "Untitled Page",
             "status": "INITIALIZED",
             "createdAt": time.time(),
         }
 
     def run_step(self, raw_state: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Executes one full cycle of the Observe -> Plan -> Decide -> Validate lifecycle.
+        Executes one step through the LangGraph StateGraph.
         Returns execution result or APPROVAL_REQUIRED gate.
         """
         start_time = time.time()
-        trace = []
-
         session_id = raw_state.get("sessionId") or raw_state.get("session_id")
+        if not session_id:
+            session_id = f"sess-{uuid.uuid4().hex[:12]}"
+
         goal = raw_state.get("goal", "Browse page")
         url = raw_state.get("url", "")
         title = raw_state.get("title", "")
-
-        # 1. OBSERVE: Sanitize untrusted content & scan for threats
         cleaned_text = raw_state.get("cleanedText", "")
-        sanitized_text, pii_redactions = sanitize_pii(cleaned_text)
-        has_threat, threat_details = detect_prompt_injection(cleaned_text)
-
-        # Also check user goal for adversarial prompt injection
-        goal_has_threat, goal_threat_details = detect_prompt_injection(goal)
-        if goal_has_threat:
-            has_threat = True
-            threat_details = f"Goal injection: {goal_threat_details}"
-
-        trace.append({
-            "phase": "OBSERVE",
-            "status": "COMPLETED",
-            "details": {
-                "pii_redactions": pii_redactions,
-                "threat_detected": has_threat,
-                "threat_details": threat_details,
-            },
-        })
-
-        if has_threat:
-            if session_id and session_id in self.active_sessions:
-                self.active_sessions[session_id].status = "BLOCKED_THREAT"
-            return {
-                "success": False,
-                "blocked": True,
-                "status": "BLOCKED_THREAT",
-                "reason": f"Execution halted by security policy: {threat_details}",
-                "trace": trace,
-            }
-
-        # 2. PLAN & DECIDE: Pass structured state to Decision Engine
         raw_elements = raw_state.get("elements", [])
-        parsed_elements = []
-        for el in raw_elements:
-            if isinstance(el, InteractiveElement):
-                parsed_elements.append(el)
-            elif isinstance(el, dict):
-                try:
-                    parsed_elements.append(InteractiveElement(**el))
-                except Exception:
-                    # Provide resilient fallback for partially populated dicts
-                    parsed_elements.append(
-                        InteractiveElement(
-                            nexusId=el.get("nexusId", "unknown"),
-                            tagName=el.get("tagName", "element"),
-                            text=el.get("text", ""),
-                            accessibleName=el.get("accessibleName"),
-                            selector=el.get("selector", "*"),
-                            type=el.get("type"),
-                            role=el.get("role"),
-                            isInteractive=el.get("isInteractive", True),
-                            isVisible=el.get("isVisible", True),
-                            isDisabled=el.get("isDisabled", False),
-                            value=el.get("value"),
-                            attributes=el.get("attributes", {}),
-                        )
-                    )
 
-        state = self.active_sessions.get(session_id) if session_id else None
-        if not state:
-            state = AgentState(
-                sessionId=session_id or f"sess-{uuid.uuid4().hex[:12]}",
+        # Ensure session is registered
+        session_state = self.active_sessions.get(session_id)
+        if not session_state:
+            session_state = AgentState(
+                sessionId=session_id,
                 goal=goal,
                 url=url,
                 title=title,
-                elements=parsed_elements,
+                status="RUNNING",
             )
-            if session_id:
-                self.active_sessions[session_id] = state
+            self.active_sessions[session_id] = session_state
         else:
-            state.url = url
-            state.title = title
-            state.elements = parsed_elements
+            session_state.url = url
+            session_state.title = title
 
-        trace.append({
-            "phase": "PLAN",
-            "status": "COMPLETED",
-            "details": f"Generated plan for goal: '{state.goal}' across {len(state.elements)} visible elements.",
-        })
+        # Build LangGraph input state
+        graph_input: AgentGraphState = {
+            "sessionId": session_id,
+            "goal": goal,
+            "url": url,
+            "title": title,
+            "cleanedText": cleaned_text,
+            "elements": raw_elements,
+            "trace": [],
+            "currentStep": session_state.currentStep,
+            "maxSteps": session_state.maxSteps,
+            "stepHistory": list(session_state.stepHistory),
+            "isApproved": False,
+        }
 
-        action: BrowserAction = self.engine.decide_next_action(state)
+        cfg = {"configurable": {"thread_id": session_id}}
 
-        trace.append({
-            "phase": "DECIDE",
-            "status": "COMPLETED",
-            "action": action.model_dump(),
-        })
+        # Invoke LangGraph StateGraph
+        result = self.graph.invoke(graph_input, config=cfg)
+        latency_ms = int((time.time() - start_time) * 1000)
 
-        # Check for task completion action
-        if action.actionType == "COMPLETE":
-            state.status = "COMPLETED"
-            return {
-                "success": True,
-                "status": "TASK_COMPLETED",
-                "action": action.model_dump(),
-                "reasoning": action.reasoning,
-                "trace": trace,
-                "latency_ms": int((time.time() - start_time) * 1000),
-            }
+        trace = result.get("trace", [])
 
-        if action.actionType == "FAIL":
-            state.status = "FAILED"
-            return {
-                "success": False,
-                "status": "TASK_FAILED",
-                "action": action.model_dump(),
-                "reasoning": action.reasoning,
-                "trace": trace,
-                "latency_ms": int((time.time() - start_time) * 1000),
-            }
+        # Check if LangGraph triggered an interrupt (Human-In-The-Loop gate)
+        interrupts = result.get("__interrupt__", [])
+        if interrupts:
+            interrupt_val = interrupts[0].value if hasattr(interrupts[0], "value") else interrupts[0]
+            action = interrupt_val.get("action", {}) if isinstance(interrupt_val, dict) else {}
+            reason = interrupt_val.get("reason", "Awaiting human approval") if isinstance(interrupt_val, dict) else ""
 
-        # 3. VALIDATE: Validate against security policy & whitelist
-        is_valid, validation_error = validate_browser_action(action.model_dump())
-        if not is_valid:
-            trace.append({
-                "phase": "VALIDATE",
-                "status": "FAILED",
-                "error": validation_error,
+            session_state.status = "AWAITING_APPROVAL"
+            session_state.stepHistory.append({
+                "step": session_state.currentStep,
+                "actionType": action.get("actionType"),
+                "targetNexusId": action.get("targetNexusId"),
+                "targetSelector": action.get("targetSelector"),
+                "requiresApproval": True,
+                "timestamp": time.time(),
             })
-            return {
-                "success": False,
-                "blocked": True,
-                "status": "VALIDATION_FAILED",
-                "reason": validation_error,
-                "trace": trace,
-            }
+            session_state.currentStep += 1
 
-        trace.append({
-            "phase": "VALIDATE",
-            "status": "PASSED",
-            "details": "Action adheres to zero-RCE policy and selector whitelist.",
-        })
-
-        # 4. APPROVAL GATE: Enforce Human-In-The-Loop on consequential actions
-        is_consequential, consequence_reason = is_consequential_action(action.model_dump())
-        requires_gate = action.requiresApproval or is_consequential or action.impactLevel in ["medium", "high"]
-
-        # Persist action to session history
-        state.stepHistory.append({
-            "step": state.currentStep,
-            "actionType": action.actionType,
-            "targetNexusId": action.targetNexusId,
-            "requiresApproval": requires_gate,
-            "timestamp": time.time(),
-        })
-        state.currentStep += 1
-
-        if requires_gate:
-            state.status = "AWAITING_APPROVAL"
-            trace.append({
-                "phase": "APPROVE",
-                "status": "WAITING_APPROVAL",
-                "details": consequence_reason or f"Awaiting user authorization for {action.impactLevel.upper()} impact action.",
-            })
             return {
                 "success": True,
                 "status": "APPROVAL_REQUIRED",
-                "sessionId": state.sessionId,
-                "action": action.model_dump(),
+                "sessionId": session_id,
+                "action": action,
+                "reasoning": action.get("reasoning", reason),
                 "trace": trace,
-                "latency_ms": int((time.time() - start_time) * 1000),
+                "latency_ms": latency_ms,
             }
 
-        # 5. Non-destructive action authorized for direct dispatch
-        state.status = "RUNNING"
-        trace.append({
-            "phase": "APPROVE",
-            "status": "AUTO_AUTHORIZED",
-            "details": "Read-only or low-impact action auto-authorized by safety policy.",
+        # Check if execution was halted by security policy or prompt injection
+        if result.get("blocked"):
+            session_state.status = result.get("status", "BLOCKED")
+            return {
+                "success": False,
+                "blocked": True,
+                "status": result.get("status", "BLOCKED"),
+                "reason": result.get("reason", "Action blocked by security policy."),
+                "trace": trace,
+                "latency_ms": latency_ms,
+            }
+
+        status = result.get("status", "DISPATCH_AUTHORIZED")
+        session_state.status = status
+        action = result.get("action", {})
+
+        if status == "TASK_COMPLETED":
+            return {
+                "success": True,
+                "status": "TASK_COMPLETED",
+                "action": action,
+                "reasoning": action.get("reasoning", "Goal accomplished"),
+                "trace": trace,
+                "latency_ms": latency_ms,
+            }
+
+        if status == "TASK_FAILED":
+            return {
+                "success": False,
+                "status": "TASK_FAILED",
+                "action": action,
+                "reasoning": action.get("reasoning", "Goal impossible or failed"),
+                "trace": trace,
+                "latency_ms": latency_ms,
+            }
+
+        # Non-consequential action auto-authorized
+        session_state.stepHistory.append({
+            "step": session_state.currentStep,
+            "actionType": action.get("actionType"),
+            "targetNexusId": action.get("targetNexusId"),
+            "targetSelector": action.get("targetSelector"),
+            "requiresApproval": False,
+            "timestamp": time.time(),
         })
+        session_state.currentStep += 1
 
         return {
             "success": True,
             "status": "DISPATCH_AUTHORIZED",
-            "sessionId": state.sessionId,
-            "action": action.model_dump(),
+            "sessionId": session_id,
+            "action": action,
             "trace": trace,
-            "latency_ms": int((time.time() - start_time) * 1000),
+            "latency_ms": latency_ms,
         }
+
+    def resume_approval(self, session_id: str, action_id: str, approved: bool) -> Dict[str, Any]:
+        """
+        Resumes a paused LangGraph StateGraph from its durable checkpoint.
+        Passes user approval decision via langgraph.types.Command(resume=...).
+        """
+        cfg = {"configurable": {"thread_id": session_id}}
+        session_state = self.active_sessions.get(session_id)
+
+        try:
+            resumed = self.graph.invoke(
+                Command(resume={"approved": approved, "actionId": action_id}),
+                config=cfg,
+            )
+            new_status = resumed.get("status", "APPROVED" if approved else "REJECTED")
+            if session_state:
+                session_state.status = new_status
+
+            return {
+                "sessionId": session_id,
+                "actionId": action_id,
+                "approved": approved,
+                "status": "APPROVED" if approved else "REJECTED",
+                "graphStatus": new_status,
+                "resumed": True,
+            }
+        except Exception as e:
+            logger.warning("LangGraph approval resume error: %s", e)
+            if session_state:
+                session_state.status = "APPROVED" if approved else "REJECTED"
+            return {
+                "sessionId": session_id,
+                "actionId": action_id,
+                "approved": approved,
+                "status": "APPROVED" if approved else "REJECTED",
+                "resumed": False,
+                "error": str(e),
+            }
 
     def verify_action(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Phase 6 & 7: EXECUTE & VERIFY outcome validation.
+        Outcome validation for phase 6 & 7: EXECUTE & VERIFY.
         Evaluates post-action state mutations and updates agent session state.
         """
         action_id = req.get("actionId") or req.get("action_id", "unknown")
@@ -271,7 +267,7 @@ class NexusAgentOrchestrator:
         state = self.active_sessions.get(session_id) if session_id else None
 
         if not success or error:
-            # Check if retry is safe (only idempotent actions can safely retry)
+            # Idempotent actions can safely retry; non-idempotent cannot
             is_idempotent = action_type in ["SCROLL", "WAIT_FOR_ELEMENT", "EXTRACT"]
             return {
                 "status": "VERIFIED_FAILURE",
@@ -296,12 +292,14 @@ class NexusAgentOrchestrator:
         }
 
     def cancel_session(self, session_id: str) -> Dict[str, Any]:
+        """Safely cancels an active agent session."""
         if session_id in self.active_sessions:
             self.active_sessions[session_id].status = "CANCELLED"
             return {"sessionId": session_id, "success": True, "status": "CANCELLED"}
         return {"sessionId": session_id, "success": False, "status": "NOT_FOUND"}
 
     def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Returns details and history of an active agent session."""
         state = self.active_sessions.get(session_id)
         if not state:
             return None
@@ -314,3 +312,15 @@ class NexusAgentOrchestrator:
             "currentStep": state.currentStep,
             "stepHistory": state.stepHistory,
         }
+
+    def get_checkpoint_state(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieves raw LangGraph checkpoint snapshot for debugging and auditing."""
+        cfg = {"configurable": {"thread_id": session_id}}
+        snapshot = self.graph.get_state(cfg)
+        if snapshot:
+            return {
+                "values": snapshot.values,
+                "next": snapshot.next,
+                "tasks": len(snapshot.tasks),
+            }
+        return None

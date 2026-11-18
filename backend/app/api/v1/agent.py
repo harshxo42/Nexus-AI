@@ -82,11 +82,13 @@ def verify_agent_action(req: Any):
 
 @router.post("/approval")
 def handle_action_approval(req: ActionApprovalRequest):
+    res = orchestrator.resume_approval(session_id=req.sessionId, action_id=req.actionId, approved=req.approved)
     return {
         "sessionId": req.sessionId,
         "actionId": req.actionId,
         "approved": req.approved,
         "status": "APPROVED" if req.approved else "REJECTED",
+        "resumed": res.get("resumed", True),
     }
 
 @router.post("/cancel")
@@ -110,3 +112,10 @@ def get_agent_session_details(session_id: str):
         "actions": session["stepHistory"],
         "stepHistory": session["stepHistory"],
     }
+
+@router.get("/session/{session_id}/checkpoint")
+def get_session_checkpoint_details(session_id: str):
+    cp = orchestrator.get_checkpoint_state(session_id)
+    if not cp:
+        raise HTTPException(status_code=404, detail=f"No checkpoint found for session '{session_id}'")
+    return cp

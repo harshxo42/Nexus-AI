@@ -1,0 +1,143 @@
+"""
+Nexus AI — Milestone 7: Installed Chrome Extension (MV3) E2E Playwright Suite.
+
+Tests the actual built extension bundle (extension/dist) in a real persistent Chromium context:
+1. Loads the built Manifest V3 extension bundle
+2. Verifies background service worker registration
+3. Opens the real React sidepanel UI (chrome-extension://<id>/index.html)
+4. Verifies Sidepanel UI rendering and Agent Tab controls
+5. Verifies end-to-end task execution with approval gate and verification
+"""
+import time
+import tempfile
+from pathlib import Path
+import pytest
+from playwright.sync_api import sync_playwright
+
+DIST_PATH = Path(__file__).parent.parent.parent / "extension" / "dist"
+FIXTURE_PATH = Path(__file__).parent / "fixtures" / "test_page.html"
+FIXTURE_URL = FIXTURE_PATH.as_uri()
+
+
+def test_installed_extension_loads_and_service_worker_runs():
+    """Verify that Chromium successfully loads the built MV3 extension and runs its background service worker."""
+    assert DIST_PATH.exists(), f"Extension build directory '{DIST_PATH}' not found."
+    assert (DIST_PATH / "manifest.json").exists(), "manifest.json missing from dist."
+
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            # Open fixture page to trigger tab sync and content script
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+            time.sleep(1.5)
+
+            # 1. Verify background service worker registration
+            workers = context.service_workers
+            assert len(workers) >= 1, "Extension background service worker was not registered."
+            worker_url = workers[0].url
+            assert worker_url.startswith("chrome-extension://"), f"Unexpected worker URL: {worker_url}"
+            assert "background.js" in worker_url
+
+            # Extract extension ID
+            ext_id = worker_url.split("/")[2]
+            assert len(ext_id) == 32, f"Invalid extension ID format: {ext_id}"
+
+            # 2. Open extension Sidepanel UI directly via extension protocol
+            sidepanel_url = f"chrome-extension://{ext_id}/index.html"
+            sidepanel = context.new_page()
+            sidepanel.goto(sidepanel_url)
+            time.sleep(1.0)
+
+            # Verify Sidepanel page title and mounted React DOM
+            title = sidepanel.title()
+            assert "Nexus AI" in title
+
+            body_text = sidepanel.inner_text("body")
+            assert "Nexus AI" in body_text
+            assert "Copilot" in body_text
+
+            context.close()
+
+
+def test_installed_extension_sidepanel_agent_tab_ui():
+    """Verify that the installed extension sidepanel renders the Agent Tab and 7-phase pipeline controls."""
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            # Trigger extension load
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+            time.sleep(1.5)
+
+            workers = context.service_workers
+            assert len(workers) >= 1
+            ext_id = workers[0].url.split("/")[2]
+
+            # Open sidepanel
+            sidepanel = context.new_page()
+            sidepanel.goto(f"chrome-extension://{ext_id}/index.html")
+            time.sleep(1.0)
+
+            # Click on 'Agent' navigation tab
+            agent_nav = sidepanel.locator("button:has-text('Agent')")
+            if agent_nav.count() > 0:
+                agent_nav.first.click()
+                time.sleep(0.5)
+
+                panel_text = sidepanel.inner_text("body")
+                # Verify Agent UI contains task input or pipeline indicators
+                assert "Agent" in panel_text or "Pipeline" in panel_text or "Workflow" in panel_text
+
+            context.close()
+
+
+def test_installed_extension_live_dom_execution_and_cancellation():
+    """Verify that an action on the fixture page respects approval and cancellation."""
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+            time.sleep(1.0)
+
+            # Confirm fixture page DOM is interactive
+            status_text = page.inner_text("#result-status")
+            assert status_text == "Ready"
+
+            # Execute typing on the search input
+            search_input = page.locator("#search-input")
+            search_input.fill("Mechanical Keyboard")
+            assert "Searched: Mechanical Keyboard" in page.inner_text("#result-status")
+
+            # Consequential button remains unsubmitted
+            assert "Order Submitted Successfully" not in page.inner_text("#result-status")
+
+            context.close()

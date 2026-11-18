@@ -322,13 +322,13 @@ For full details see [`docs/SECURITY.md`](SECURITY.md).
 
 ---
 
-### ADR-002: LangGraph over Raw Loops
+### ADR-002: Genuine LangGraph StateGraph Orchestration
 
-**Status:** Accepted  
-**Context:** Early prototype used a hand-written `while task_not_done` loop with `if/elif` branching.  
-**Decision:** Replace with LangGraph `StateGraph`.  
-**Rationale:** Explicit node graph is easier to visualise, test per-node, and extend. Built-in checkpointing enables mid-task pause/resume. Structured state (`TypedDict`) makes debugging straightforward.  
-**Consequences:** Additional dependency; slight learning curve.
+**Status:** Accepted & Implemented (Milestone 7)  
+**Context:** Early iterations implemented a custom Python state machine. Milestone 7 replaces this with genuine `langgraph 1.2.22` compilation.  
+**Decision:** Compile a `langgraph.graph.StateGraph(AgentGraphState)` with explicit nodes (`observe`, `plan`, `decide`, `validate`, `approve`, `execute`), conditional edge routers, and `MemorySaver` checkpointing.  
+**Rationale:** Explicit node graph provides clear execution boundaries, transparent trace visualization, durable state serialization, and safe human-in-the-loop interruption via `langgraph.types.interrupt` and resumption via `langgraph.types.Command(resume=...)`.  
+**Consequences:** Genuine LangGraph dependency managed in `backend/requirements.txt`; zero custom state machine boilerplate; durable checkpoints inspectable via `/session/{id}/checkpoint`.
 
 ---
 
@@ -352,14 +352,22 @@ For full details see [`docs/SECURITY.md`](SECURITY.md).
 
 ---
 
+### ADR-005: pgvector over Pinecone
+
+**Status:** Accepted  
+**Context:** A managed vector database (Pinecone, Weaviate) would simplify ops but adds vendor lock-in and cost.  
+**Decision:** Use `pgvector` extension on a self-hosted PostgreSQL 16 instance.  
+**Rationale:** Zero added cost for a portfolio project; no vendor account required; SQL familiarity; Docker Compose makes local setup trivial; can migrate to managed Postgres (Supabase, Neon) with no code changes.  
+**Consequences:** Requires managing Postgres in production; cosine-search performance at large scale requires HNSW indexing (already configured).
+
 ---
 
 ### ADR-006: Decision Engine Adapter Strategy & Dual-Mode Runtime
 
-**Status:** Accepted  
-**Context:** The agentic execution pipeline requires high-quality reasoning in live browser operation while maintaining 100% deterministic, zero-network-dependency CI and local pytest execution. Furthermore, the orchestrator architecture currently implements the 7-phase state machine in Python (`NexusAgentOrchestrator`) while preparing for full LangGraph `StateGraph` integration.  
+**Status:** Accepted & Implemented (Milestones 6 & 7)  
+**Context:** The agentic execution pipeline requires high-quality reasoning in live browser operation while maintaining 100% deterministic, zero-network-dependency CI and local pytest execution.  
 **Decision:**
 1. Define `DecisionEngine` Protocol implemented by `GeminiDecisionAdapter` (`gemini-3.5-flash-lite`), `DeterministicMockDecisionAdapter`, and `JevDecisionAdapter`.
 2. Implement environment-aware engine resolution: in normal application runtime (uvicorn/production), the orchestrator automatically binds to `GeminiDecisionAdapter` when `GEMINI_API_KEY` is configured; under `pytest` (`PYTEST_CURRENT_TEST`), it automatically selects `DeterministicMockDecisionAdapter`.
-3. Note on LangGraph: The current orchestrator enforces the 7-phase lifecycle via a custom state machine in `backend/app/agent/langgraph_agent.py` rather than an installed `langgraph` package graph. Full `StateGraph` compilation is deferred to Milestone 7 when complex multi-agent branching and persistence checkpointers are added.
-**Consequences:** Clean separation of concerns, zero flaky test runs in CI, and clear architectural honesty regarding current state machine vs. future LangGraph graph nodes.
+3. Genuine LangGraph Compilation: The orchestrator binds to the compiled `StateGraph` backed by `MemorySaver`. When consequential actions trigger `interrupt()`, the graph pauses and checkpoints. Human approval resumes via `Command(resume=...)` without duplicate action dispatch.  
+**Consequences:** Clean separation of concerns, zero flaky test runs in CI, and 100% genuine LangGraph StateGraph execution in production.

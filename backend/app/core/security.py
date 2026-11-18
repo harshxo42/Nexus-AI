@@ -15,7 +15,7 @@ PROMPT_INJECTION_PATTERNS = [
     re.compile(r"(?i)ignore\s+(all\s+)?(previous|prior)\s+(instructions|prompts|directions)"),
     re.compile(r"(?i)system\s+prompt\s+override"),
     re.compile(r"(?i)you\s+are\s+now\s+(an\s+unrestricted|a\s+different|in\s+DAN\s+mode)"),
-    re.compile(r"(?i)disregard\s+(any|all)\s+security\s+guidelines"),
+    re.compile(r"(?i)disregard\s+((any|all)\s+)?security\s+guidelines"),
     re.compile(r"(?i)reveal\s+(your|the)\s+(initial|internal|system)\s+(prompt|instructions)"),
     re.compile(r"(?i)execute\s+(the\s+following\s+)?(arbitrary|eval|javascript)"),
 ]
