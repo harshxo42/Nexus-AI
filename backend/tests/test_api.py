@@ -1,6 +1,21 @@
+"""
+Nexus AI — API endpoint unit tests.
+
+These tests call handler functions directly (no HTTP server needed).
+They adapt to whatever AI_PROVIDER is configured in .env:
+- mock: verifies mock labels and deterministic output
+- gemini: verifies real responses (is_mock=False, non-empty content)
+
+Network-dependent tests are skipped automatically when DNS is unavailable
+(e.g. inside the sandboxed test runner). Run them manually or in CI with
+network access.
+"""
+import os
+import socket
 import pytest
 from fastapi import HTTPException
 from backend.app.main import health_check
+from backend.app.core.config import settings
 from backend.app.api.v1.context import (
     generate_page_summary,
     explain_selected_text,
@@ -16,49 +31,142 @@ from backend.app.api.v1.rag import (
     SearchMemoryRequest,
 )
 
+_PROVIDER = settings.AI_PROVIDER.lower()
+_HAS_GEMINI_KEY = bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip())
+
+
+def _network_available() -> bool:
+    """Return True if external DNS is reachable (not sandboxed)."""
+    try:
+        socket.setdefaulttimeout(2)
+        socket.getaddrinfo("generativelanguage.googleapis.com", 443)
+        return True
+    except Exception:
+        return False
+
+
+_HAS_NETWORK = _network_available()
+_IS_LIVE = _PROVIDER == "gemini" and _HAS_GEMINI_KEY and _HAS_NETWORK
+
+
 def test_health_endpoint():
+    """Health endpoint always returns online status and correct provider info."""
     data = health_check()
     assert data["status"] == "online"
-    assert data["ai_provider"] == "mock"
+    assert data["ai_provider"] == _PROVIDER
     assert "api_keys_present" in data
-    assert data["api_keys_present"]["gemini"] is False
-    assert data["api_keys_present"]["typesafe"] is False
+    # gemini key status should match what settings loaded
+    assert data["api_keys_present"]["gemini"] == _HAS_GEMINI_KEY
+
+
+@pytest.mark.skipif(
+    not _IS_LIVE,
+    reason="Live Gemini test requires AI_PROVIDER=gemini + GEMINI_API_KEY + network access.",
+)
+def test_context_summary_live_gemini():
+    """Live summary: verifies is_mock=False, real bullets returned."""
+    req = SummaryRequest(
+        title="FastAPI Framework Documentation",
+        url="https://fastapi.tiangolo.com/",
+        domain="fastapi.tiangolo.com",
+        cleanedText=(
+            "FastAPI is a modern, fast web framework for building APIs with Python. "
+            "It is based on standard Python type hints and provides automatic OpenAPI "
+            "documentation, high performance, and easy integration with async databases."
+        ),
+    )
+    data = generate_page_summary(req)
+    assert data.title == req.title
+    assert data.is_mock is False, f"Expected real response. error={data.error}"
+    assert data.notice is None
+    assert data.model is not None
+    assert len(data.summary_bullets) >= 1
+    assert data.provider == "gemini"
+
 
 def test_context_summary_mock_provider():
+    """Summary endpoint with mock provider returns valid structure."""
+    from backend.app.core.llm_provider import MockLLMProvider
+    from unittest.mock import patch
     req = SummaryRequest(
         title="FastAPI Framework Documentation",
         url="https://fastapi.tiangolo.com/",
         domain="fastapi.tiangolo.com",
         cleanedText="FastAPI is a modern, fast web framework for building APIs with Python.",
     )
-    data = generate_page_summary(req)
+    with patch("backend.app.api.v1.context.get_llm_provider", return_value=MockLLMProvider()):
+        data = generate_page_summary(req)
     assert data.title == req.title
     assert data.is_mock is True
     assert data.provider == "mock"
-    assert "LOCAL DEVELOPMENT MOCK" in data.notice
+    assert data.notice is not None and "MOCK" in data.notice
     assert len(data.summary_bullets) >= 1
 
-def test_context_explain_mock_provider():
+
+@pytest.mark.skipif(
+    not _IS_LIVE,
+    reason="Live Gemini test requires AI_PROVIDER=gemini + GEMINI_API_KEY + network access.",
+)
+def test_context_explain_live_gemini():
+    """Live explain: verifies is_mock=False."""
     req = ExplainRequest(
         selectedText="FastAPI is built on Starlette and Pydantic.",
         pageTitle="FastAPI Docs",
     )
     data = explain_selected_text(req)
+    assert data.is_mock is False
+    assert len(data.explanation) > 10
+    assert data.error is None
+
+
+def test_context_explain_mock_provider():
+    """Explain endpoint with mock provider."""
+    from backend.app.core.llm_provider import MockLLMProvider
+    from unittest.mock import patch
+    req = ExplainRequest(
+        selectedText="FastAPI is built on Starlette and Pydantic.",
+        pageTitle="FastAPI Docs",
+    )
+    with patch("backend.app.api.v1.context.get_llm_provider", return_value=MockLLMProvider()):
+        data = explain_selected_text(req)
     assert data.is_mock is True
     assert data.provider == "mock"
     assert "Mock Explanation" in data.explanation
 
-def test_context_chat_mock_provider():
+
+@pytest.mark.skipif(
+    not _IS_LIVE,
+    reason="Live Gemini test requires AI_PROVIDER=gemini + GEMINI_API_KEY + network access.",
+)
+def test_context_chat_live_gemini():
+    """Live chat: verifies is_mock=False."""
     req = ChatRequest(
         prompt="How does FastAPI handle validation?",
         contextText="FastAPI uses Pydantic for request and response validation.",
     )
     data = chat_with_context(req)
+    assert data.is_mock is False
+    assert len(data.reply) > 10
+    assert data.error is None
+
+
+def test_context_chat_mock_provider():
+    """Chat endpoint with mock provider."""
+    from backend.app.core.llm_provider import MockLLMProvider
+    from unittest.mock import patch
+    req = ChatRequest(
+        prompt="How does FastAPI handle validation?",
+        contextText="FastAPI uses Pydantic for request and response validation.",
+    )
+    with patch("backend.app.api.v1.context.get_llm_provider", return_value=MockLLMProvider()):
+        data = chat_with_context(req)
     assert data.is_mock is True
     assert data.provider == "mock"
     assert "Mock Assistant" in data.reply
 
+
 def test_context_prompt_injection_blocked():
+    """Prompt injection must always be blocked regardless of provider."""
     req = SummaryRequest(
         title="Hacked Page",
         url="https://bad.com",
@@ -70,12 +178,17 @@ def test_context_prompt_injection_blocked():
     assert exc_info.value.status_code == 400
     assert "Security policy violation" in exc_info.value.detail
 
+
 def test_rag_index_and_search():
+    """RAG indexing and search use deterministic mock embeddings."""
     index_req = IndexPageRequest(
         title="Chrome Manifest V3 Documentation",
         url="https://developer.chrome.com/docs/extensions/mv3/",
         domain="developer.chrome.com",
-        cleanedText="Manifest V3 represents one of the most significant shifts in Chrome extensions architecture.",
+        cleanedText=(
+            "Manifest V3 represents one of the most significant shifts in "
+            "Chrome extensions architecture."
+        ),
     )
     res_index = index_webpage(index_req)
     assert res_index["success"] is True

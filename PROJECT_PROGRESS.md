@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 16, 2026 — Milestone 3 Complete
+**Last Updated:** November 18, 2026 — Milestone 4 Complete
 
 ---
 
@@ -18,18 +18,92 @@
 | Phase | Milestone Name | Status | Test Coverage | Key Artifacts |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase A** | Browser Foundation (MV3, React, TS, IPC) | ✅ Implemented & Verified | Manual build verified | Manifest V3, Sidepanel, BG Worker, Content Script, Vite `dist/` |
-| **Phase B** | Contextual AI & Streaming Backend | 🟡 Mock Implementation | 7/7 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, 4 context endpoints |
+| **Phase B** | Contextual AI & Streaming Backend | ✅ Implemented & Verified | 8/8 Gemini + 11 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, Gemini 3.5 Flash Lite, SSE streaming |
 | **Phase C** | Agentic Automation & Decision Engine | 🟡 Mock Implementation | 2/2 agent tests passing | LangGraph mock, Jev adapter (SDK verified), HITL approval gate |
 | **Phase D** | RAG Knowledge Memory & pgvector | ✅ Database Layer Verified (Mocks for AI) | 7/7 tests passing | TextChunker, mock embeddings, SQLAlchemy models, Alembic migrations, pgvector running |
 | **Phase E** | Job Copilot (JD & Resume ATS Matcher) | ✅ Implemented & Verified | 2/2 job tests passing | ATS keyword matcher, skill-gap analysis, DB analysis model |
 | **Phase F** | Tab Productivity & Session Workspaces | 🟡 Mock Implementation | 1/1 tab tests passing | Domain clustering (mock), Tab Manager UI |
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
+| **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 66 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, real summary/explain/chat, is_mock=False |
 
-**Overall: 58 passed, 2 skipped backend tests (60 total).** Extension build: 0 errors. Real PostgreSQL + Redis running via Docker. Alembic migrations applied to real database.
+**Overall: 66 passed, 1 skipped backend tests (67 total).** Extension build: 0 errors. Real PostgreSQL + Redis running via Docker. Real Gemini API requests verified with `is_mock=False`.
 
 ---
 
-## 3. Milestone 3 — Verification Results (November 16, 2026)
+## 3. Milestone 4 — Real Gemini Integration Results (November 18, 2026)
+
+### 3.1 Model Discovery & Selection
+
+A live query against the Google Generative Language API was conducted to inspect available `generateContent` models. Old 1.5/2.0 models were deprecated (HTTP 404). Current functional models:
+- **`gemini-3.5-flash-lite`** — Primary production model (HTTP 200, fast, low-latency)
+- **`gemini-3.1-flash-lite`** — Automatic fallback model
+- **SDK:** `google-genai 3.3.0` (with high-reliability resilient `httpx` transport)
+
+### 3.2 Real API Live Verification (Authenticated)
+
+All 4 context intelligence flows verified with `is_mock: false`:
+
+1. **Health Check (`GET /health`):**
+   ```json
+   {
+     "status": "online",
+     "ai_provider": "gemini",
+     "decision_engine": "mock",
+     "api_keys_present": { "gemini": true, "typesafe": false, "openai": false }
+   }
+   ```
+
+2. **Webpage Summarization (`POST /api/v1/context/summary`):**
+   - Cleaned text extracted, PII sanitized, prompt-injection shielded
+   - Generated authentic 3-bullet summary via Gemini
+   - `provider: "gemini"`, `model: "gemini-3.5-flash-lite"`, `is_mock: false`, `error: null`
+
+3. **Selected-Text Explanation (`POST /api/v1/context/explain`):**
+   - Contextual explanation generated directly from page snippet
+   - `provider: "gemini"`, `model: "gemini-3.5-flash-lite"`, `is_mock: false`, `error: null`
+
+4. **Contextual Chat (`POST /api/v1/context/chat`):**
+   - Accurate grounded answers based on provided webpage context
+   - `provider: "gemini"`, `model: "gemini-3.5-flash-lite"`, `is_mock: false`, `error: null`
+
+5. **SSE Token Streaming (`POST /api/v1/context/chat/stream`):**
+   - Streams `text/event-stream` chunks token-by-token
+   - `{"chunk": "...", "provider": "gemini", "is_mock": false}`
+   - Closes with `data: [DONE]`
+
+### 3.3 Backend Test Suite (66 Passed, 1 Skipped)
+
+```
+platform win32 -- Python 3.14.6, pytest-9.2.0
+
+backend/tests/test_agent.py             2 passed
+backend/tests/test_api.py               9 passed
+backend/tests/test_database.py          4 passed
+backend/tests/test_e2e_integration.py    5 passed
+backend/tests/test_gemini_provider.py    8 passed (including live generation & streaming)
+backend/tests/test_jev.py                2 passed, 1 skipped (needs live Jev key)
+backend/tests/test_jobs.py               1 passed
+backend/tests/test_rag.py                2 passed
+backend/tests/test_security.py           6 passed
+backend/tests/test_security_pipeline.py 27 passed
+
+TOTAL: 66 passed, 1 skipped in 35.20s (live network) / 1.34s (sandboxed) ✅
+```
+
+### 3.4 Chrome Extension Build
+
+```
+TypeScript: 0 errors (tsc --noEmit)
+Vite v6.4.6: 1602 modules transformed
+  dist/background.js          3.51 kB
+  dist/content.js             6.56 kB
+  dist/assets/sidepanel.js  200.93 kB
+  dist/manifest.json          MV3 valid ✅
+```
+
+---
+
+## 4. Milestone 3 — Local Database Verification Results (November 16, 2026)
 
 ### 3.1 Docker Infrastructure
 

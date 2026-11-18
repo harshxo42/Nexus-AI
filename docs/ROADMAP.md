@@ -33,16 +33,16 @@
 
 ## Phase B — Contextual AI
 
-> LLM-powered page summarization and Q&A. **Status: Mock Implementation — backend wired, real LLM calls need API keys.**
+> LLM-powered page summarization and Q&A. **Status: Implemented & Verified with Google Gemini (`gemini-3.5-flash-lite`).**
 
 | Feature | Status | Notes |
 | :--- | :--- | :--- |
-| FastAPI backend | ✅ | 7 endpoints, Pydantic v2, health check with provider status |
-| LLM integration | 🟡 | Provider abstraction built; mock provider active; real Gemini/OpenAI calls need API key |
-| Webpage summaries | 🟡 | Endpoint `/api/v1/context/summary` works with mock provider |
-| Selected-text explanation | 🟡 | Endpoint `/api/v1/context/explain` works with mock provider |
-| Contextual Q&A (chat) | 🟡 | Endpoint `/api/v1/context/chat` works with mock provider |
-| Streaming responses | ⬜ | Not yet implemented; planned with SSE or WebSocket |
+| FastAPI backend | ✅ | 11 endpoints, Pydantic v2, health check with dynamic provider status |
+| LLM integration | ✅ | Provider abstraction; `gemini-3.5-flash-lite` (primary) + `gemini-3.1-flash-lite` (fallback) active & verified |
+| Webpage summaries | ✅ | Endpoint `/api/v1/context/summary` live tested with real Gemini; `is_mock=False` verified |
+| Selected-text explanation | ✅ | Endpoint `/api/v1/context/explain` live tested with real Gemini; `is_mock=False` verified |
+| Contextual Q&A (chat) | ✅ | Endpoint `/api/v1/context/chat` live tested with real Gemini; `is_mock=False` verified |
+| Streaming responses | ✅ | Endpoint `/api/v1/context/chat/stream` implemented with Server-Sent Events (SSE) streaming |
 
 ---
 

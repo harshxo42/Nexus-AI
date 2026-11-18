@@ -9,6 +9,7 @@ Direct handler integration testing matching Windows/CI environment:
 """
 import pytest
 from fastapi import HTTPException
+from unittest.mock import patch
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -72,7 +73,13 @@ def test_e2e_page_extraction_to_backend_summary_and_chat(e2e_db):
     2. Extension calls generate_page_summary.
     3. Extension calls chat_with_context.
     4. Webpage is indexed into persistent DB storage.
+
+    Uses MockLLMProvider via patch to avoid network dependency in this E2E test.
+    Live Gemini E2E is covered in test_gemini_provider.py with the _LIVE guard.
     """
+    from backend.app.core.llm_provider import MockLLMProvider
+    mock_provider = MockLLMProvider()
+
     req_summary = SummaryRequest(
         title="Quantum Computing Fundamentals",
         url="https://research.example.edu/quantum-computing",
@@ -83,7 +90,8 @@ def test_e2e_page_extraction_to_backend_summary_and_chat(e2e_db):
         ),
     )
 
-    sum_res = generate_page_summary(req_summary)
+    with patch("backend.app.api.v1.context.get_llm_provider", return_value=mock_provider):
+        sum_res = generate_page_summary(req_summary)
     assert sum_res.title == req_summary.title
     assert sum_res.provider in ["mock", "gemini", "openai"]
     assert len(sum_res.summary_bullets) > 0
@@ -92,7 +100,8 @@ def test_e2e_page_extraction_to_backend_summary_and_chat(e2e_db):
         prompt="What algorithms benefit from quantum computing?",
         contextText=req_summary.cleanedText,
     )
-    chat_res = chat_with_context(req_chat)
+    with patch("backend.app.api.v1.context.get_llm_provider", return_value=mock_provider):
+        chat_res = chat_with_context(req_chat)
     assert len(chat_res.reply) > 0
     assert chat_res.provider in ["mock", "gemini", "openai"]
 

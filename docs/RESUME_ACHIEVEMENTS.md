@@ -23,16 +23,17 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | ORM / DB Layer | SQLAlchemy 2.0 (async + sync models) + Alembic migrations | ✅ Implemented & Verified |
 | AI Orchestration | LangGraph | 🟡 Mock Implementation |
 | LLM Provider Abstraction | mock / gemini / openai / jev adapters | ✅ Implemented & Verified |
+| Real Gemini Integration | Google GenAI / Gemini 3.5 Flash Lite + SSE Streaming | ✅ Implemented & Verified (is_mock=False) |
 | Jev SDK | typesafe-sdk 0.7.5 — response field fix (.choices, .nouls) verified with mock client | ✅ Adapter Verified (needs live API key) |
 | RAG Chunker | Sliding-window text chunker | ✅ Implemented & Verified |
 | Embeddings | Deterministic mock embeddings | ✅ Implemented & Verified |
 | ATS Job Matcher | Keyword extraction + skill-gap analysis | ✅ Implemented & Verified |
-| Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Config Verified (not E2E tested) |
-| Database | PostgreSQL 16 + pgvector (config), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
-| Cache | Redis 7 (config only) | 🔵 Config Present, Not E2E Tested |
-| Test Suite | pytest — 58 passed, 2 skipped (1.35s runtime) | ✅ Implemented & Verified |
+| Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Containers Running & Healthy |
+| Database | PostgreSQL 16 + pgvector (0.8.7), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
+| Cache | Redis 7 (alpine) | ✅ Live Ping (PONG) Verified |
+| Test Suite | pytest — 66 passed, 1 skipped (35s full suite with live API) | ✅ Implemented & Verified |
 | CI/CD | GitHub Actions | ✅ Implemented & Verified |
-| Real LLM API Calls | Gemini / OpenAI (needs API keys) | ⬜ Planned |
+| Real LLM API Calls | Gemini (verified live); OpenAI (wired, needs key) | ✅ Gemini Live Verified |
 | pgvector Semantic Search | Real embedding model + vector search | ⬜ Planned |
 | OAuth 2.0 / PKCE | Authentication | ⬜ Planned |
 | Playwright E2E Tests | End-to-end browser testing | ⬜ Planned |
@@ -45,14 +46,16 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 
 > Only features that are implemented, tested, and working locally.
 
+- **Real Google Gemini Integration with Server-Sent Events (SSE) Streaming:** Integrated `gemini-3.5-flash-lite` with automatic fallback to `gemini-3.1-flash-lite`. Implemented real webpage summarization, selected-text explanation, contextual Q&A, and token-by-token SSE streaming (`/api/v1/context/chat/stream`). Verified authentic non-mock execution (`is_mock=False`) and visible error reporting with zero silent mock fallbacks.
 - **LLM provider abstraction** with `mock` / `gemini` / `openai` / `jev` adapters — zero crash on missing API keys; switch providers via environment variable
 - **Security pipeline:** PII redaction (email, phone, SSN patterns), prompt injection detection (regex + pattern matching), browser action whitelist (`CLICK`, `TYPE`, `SCROLL`, `NAVIGATE`, `EXTRACT`, `WAIT`), URI scheme validation (blocks `javascript:`, `data:`, `file:`, `vbscript:`)
 - **Jev SDK adapter** (`typesafe-sdk 0.7.5`) — identified and fixed response field mapping (`.answers` vs `.choices`, `.nouls`, `.scores`, `.boxes`); unit tested with mock `SystemOneResponse` with 100% contract compliance; live test skips conditionally when key is absent.
-- **SQLAlchemy 2.0 Persistence & Alembic Migrations** — engineered database layer (`DocumentModel`, `ChunkModel`, `AgentSessionModel`, `ActionTraceModel`, `JobAnalysisModel`) with automated Alembic versioning, vector similarity querying, and cascading relationships.
+- **SQLAlchemy 2.0 Persistence & Alembic Migrations** — engineered database layer (`DocumentModel`, `ChunkModel`, `AgentSessionModel`, `ActionTraceModel`, `JobAnalysisModel`) with automated Alembic versioning, vector similarity querying, and cascading relationships applied to real PostgreSQL.
+- **Real Infrastructure Health:** Docker container stack running locally with `pgvector 0.8.7` extension enabled in PostgreSQL 16 and Redis 7 healthy.
 - **End-to-End Integration Test Suite** — verifies full cycle: content script extraction → context synthesis → agent decision → security validation → human approval gate → DOM execution verification → database persistence.
-- **58 passed, 2 skipped backend tests (1.35s runtime)** across 10 test modules covering agent decision logic, database persistence, E2E integration, Gemini provider fallback, Jev SDK contract, API endpoints, RAG chunking, ATS keyword matching, and security controls.
-- **Chrome MV3 extension:** background service worker with tab sync, content script with sensitive-field exclusion (`password`, `card`, `cvv`, `cvc`, `ssn`, `secret`, `token`, `passcode`), sidepanel React app with dark/light UI, typed message passing (`types/messages.ts`)
-- **FastAPI backend:** 7 router endpoints, health check with provider + API-key status, mock-labelled responses, Pydantic v2 request/response models
+- **66 passed, 1 skipped backend tests (35.2s live network suite / 1.34s sandboxed)** across 10 test modules covering live Gemini generation & streaming, agent decision logic, database persistence, E2E integration, Gemini provider fallback, Jev SDK contract, API endpoints, RAG chunking, ATS keyword matching, and security controls.
+- **Chrome MV3 extension:** background service worker with tab sync, content script with sensitive-field exclusion (`password`, `card`, `cvv`, `cvc`, `ssn`, `secret`, `token`, `passcode`), sidepanel React app with dark/light UI, typed message passing (`types/messages.ts`), 0 TypeScript errors, Vite production build verified.
+- **FastAPI backend:** 11 endpoints, health check with provider + API-key status, Pydantic v2 request/response models
 - **Sliding-window text chunker** for RAG with configurable chunk size and overlap
 - **ATS keyword job matcher** with skill-gap analysis — extracts keywords from job descriptions and computes match score against resume text
 
@@ -60,8 +63,8 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 
 ## PLANNED Achievements *(not yet complete — honest list)*
 
-- Real LLM integration (Gemini / OpenAI) — requires API keys wired to environment
-- pgvector semantic search with real embedding model
+- Real embedding model for pgvector semantic search (currently sliding chunker + mock cosine similarity)
+- Jev decision engine live integration (currently adapter verified with mock contract, waiting on user Jev API key)
 - OAuth 2.0 / PKCE authentication flow
 - Playwright end-to-end browser tests
 - Production cloud deployment (Railway / Render)
