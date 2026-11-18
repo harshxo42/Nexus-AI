@@ -37,12 +37,13 @@
 
 | Feature | Status | Notes |
 | :--- | :--- | :--- |
-| FastAPI backend | ✅ | 11 endpoints, Pydantic v2, health check with dynamic provider status |
+| FastAPI backend | ✅ | 11 endpoints, Pydantic v2, health check with dynamic provider status (`ai_provider: "gemini"`) |
 | LLM integration | ✅ | Provider abstraction; `gemini-3.5-flash-lite` (primary) + `gemini-3.1-flash-lite` (fallback) active & verified |
 | Webpage summaries | ✅ | Endpoint `/api/v1/context/summary` live tested with real Gemini; `is_mock=False` verified |
 | Selected-text explanation | ✅ | Endpoint `/api/v1/context/explain` live tested with real Gemini; `is_mock=False` verified |
 | Contextual Q&A (chat) | ✅ | Endpoint `/api/v1/context/chat` live tested with real Gemini; `is_mock=False` verified |
-| Streaming responses | ✅ | Endpoint `/api/v1/context/chat/stream` implemented with Server-Sent Events (SSE) streaming |
+| Streaming responses | ✅ | Endpoint `/api/v1/context/chat/stream` implemented with Server-Sent Events (SSE) token streaming |
+| Error resilience & failover | ✅ | Timeout, connection error, 429 quota exhaustion, invalid key, and 404/503 model fallback verified |
 
 ---
 

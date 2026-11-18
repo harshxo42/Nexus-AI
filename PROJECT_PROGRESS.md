@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 18, 2026 — Milestone 4 Complete
+**Last Updated:** November 19, 2026 — Milestone 4 Complete
 
 ---
 
@@ -18,19 +18,19 @@
 | Phase | Milestone Name | Status | Test Coverage | Key Artifacts |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase A** | Browser Foundation (MV3, React, TS, IPC) | ✅ Implemented & Verified | Manual build verified | Manifest V3, Sidepanel, BG Worker, Content Script, Vite `dist/` |
-| **Phase B** | Contextual AI & Streaming Backend | ✅ Implemented & Verified | 8/8 Gemini + 11 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, Gemini 3.5 Flash Lite, SSE streaming |
+| **Phase B** | Contextual AI & Streaming Backend | ✅ Implemented & Verified | 13/13 Gemini + 11 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, Gemini 3.5 Flash Lite, SSE streaming |
 | **Phase C** | Agentic Automation & Decision Engine | 🟡 Mock Implementation | 2/2 agent tests passing | LangGraph mock, Jev adapter (SDK verified), HITL approval gate |
 | **Phase D** | RAG Knowledge Memory & pgvector | ✅ Database Layer Verified (Mocks for AI) | 7/7 tests passing | TextChunker, mock embeddings, SQLAlchemy models, Alembic migrations, pgvector running |
 | **Phase E** | Job Copilot (JD & Resume ATS Matcher) | ✅ Implemented & Verified | 2/2 job tests passing | ATS keyword matcher, skill-gap analysis, DB analysis model |
 | **Phase F** | Tab Productivity & Session Workspaces | 🟡 Mock Implementation | 1/1 tab tests passing | Domain clustering (mock), Tab Manager UI |
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
-| **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 66 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, real summary/explain/chat, is_mock=False |
+| **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 
-**Overall: 66 passed, 1 skipped backend tests (67 total).** Extension build: 0 errors. Real PostgreSQL + Redis running via Docker. Real Gemini API requests verified with `is_mock=False`.
+**Overall: 71 passed, 1 skipped backend tests (72 total).** Extension build: 0 errors. Real PostgreSQL + Redis running via Docker. Real Gemini API requests and live HTTP server verified with `is_mock=False`.
 
 ---
 
-## 3. Milestone 4 — Real Gemini Integration Results (November 18, 2026)
+## 3. Milestone 4 — Real Gemini Integration Results (November 19, 2026)
 
 ### 3.1 Model Discovery & Selection
 
@@ -41,12 +41,15 @@ A live query against the Google Generative Language API was conducted to inspect
 
 ### 3.2 Real API Live Verification (Authenticated)
 
-All 4 context intelligence flows verified with `is_mock: false`:
+All 5 context intelligence endpoints verified live against the running FastAPI server (`http://127.0.0.1:8000`) with `is_mock: false`:
 
 1. **Health Check (`GET /health`):**
    ```json
    {
      "status": "online",
+     "service": "Nexus AI — Agentic Browser Copilot Backend",
+     "version": "0.1.0",
+     "environment": "development",
      "ai_provider": "gemini",
      "decision_engine": "mock",
      "api_keys_present": { "gemini": true, "typesafe": false, "openai": false }
@@ -67,11 +70,20 @@ All 4 context intelligence flows verified with `is_mock: false`:
    - `provider: "gemini"`, `model: "gemini-3.5-flash-lite"`, `is_mock: false`, `error: null`
 
 5. **SSE Token Streaming (`POST /api/v1/context/chat/stream`):**
-   - Streams `text/event-stream` chunks token-by-token
+   - Streams `text/event-stream; charset=utf-8` chunks token-by-token
    - `{"chunk": "...", "provider": "gemini", "is_mock": false}`
    - Closes with `data: [DONE]`
 
-### 3.3 Backend Test Suite (66 Passed, 1 Skipped)
+### 3.3 Error Resilience & Edge-Case Testing
+
+Comprehensive resilience suite verifying that errors are surfaced visibly without silently returning a clean mock:
+- **HTTP Timeout Handling:** Verified `httpx.TimeoutException` is caught and returned with `is_mock=False` and clear timeout error.
+- **Connection Failure Handling:** Verified `httpx.ConnectError` surfaces cleanly with `is_mock=False`.
+- **API Quota Exhaustion (429):** Verified HTTP 429 response is captured and returned with `is_mock=False`.
+- **Model Fallback Retry (404/503):** Verified automatic retry with `gemini-3.1-flash-lite` if primary model returns 404 or 503.
+- **Invalid API Key Rejection:** Live test with invalid key confirmed rejected by Google GenAI (HTTP 400) with `is_mock=False`.
+
+### 3.4 Backend Test Suite (71 Passed, 1 Skipped)
 
 ```
 platform win32 -- Python 3.14.6, pytest-9.2.0
@@ -80,17 +92,17 @@ backend/tests/test_agent.py             2 passed
 backend/tests/test_api.py               9 passed
 backend/tests/test_database.py          4 passed
 backend/tests/test_e2e_integration.py    5 passed
-backend/tests/test_gemini_provider.py    8 passed (including live generation & streaming)
+backend/tests/test_gemini_provider.py   13 passed (live generation, streaming, fallback, resilience)
 backend/tests/test_jev.py                2 passed, 1 skipped (needs live Jev key)
 backend/tests/test_jobs.py               1 passed
 backend/tests/test_rag.py                2 passed
 backend/tests/test_security.py           6 passed
 backend/tests/test_security_pipeline.py 27 passed
 
-TOTAL: 66 passed, 1 skipped in 35.20s (live network) / 1.34s (sandboxed) ✅
+TOTAL: 71 passed, 1 skipped in 16.17s ✅
 ```
 
-### 3.4 Chrome Extension Build
+### 3.5 Chrome Extension Build
 
 ```
 TypeScript: 0 errors (tsc --noEmit)

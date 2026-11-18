@@ -76,7 +76,114 @@ def test_gemini_model_constants():
     assert GEMINI_PRIMARY_MODEL != GEMINI_FALLBACK_MODEL
 
 
-# ── Live tests (require GEMINI_API_KEY) ───────────────────────────────────
+# ── Error resilience and edge-case tests (simulated + live) ────────────────
+
+def test_gemini_timeout_handling():
+    """Verify that HTTP timeout returns is_mock=False and captures error cleanly."""
+    from unittest.mock import patch, MagicMock
+    import httpx
+
+    provider = GeminiLLMProvider(api_key="mock_key_for_timeout_test")
+    assert provider._fallback is None
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.side_effect = httpx.TimeoutException("The read operation timed out")
+
+    with patch("httpx.Client", return_value=mock_client):
+        resp = provider.summarize(title="Test", domain="test.com", text="Content")
+
+    assert resp.is_mock is False
+    assert "timed out" in resp.raw_error.lower()
+    assert "Gemini summarization failed" in resp.content
+
+
+def test_gemini_network_connect_error_handling():
+    """Verify that network connection failure returns is_mock=False and surfaces error."""
+    from unittest.mock import patch, MagicMock
+    import httpx
+
+    provider = GeminiLLMProvider(api_key="mock_key_for_connect_test")
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.side_effect = httpx.ConnectError("Connection refused by peer")
+
+    with patch("httpx.Client", return_value=mock_client):
+        resp = provider.explain(selection="snippet", page_title="Title")
+
+    assert resp.is_mock is False
+    assert "Connection refused" in resp.raw_error
+    assert "Gemini explanation failed" in resp.content
+
+
+def test_gemini_quota_error_handling():
+    """Verify that HTTP 429 quota exhaustion is surfaced with is_mock=False."""
+    from unittest.mock import patch, MagicMock
+
+    provider = GeminiLLMProvider(api_key="mock_key_for_quota_test")
+    mock_resp = MagicMock()
+    mock_resp.status_code = 429
+    mock_resp.json.return_value = {
+        "error": {
+            "code": 429,
+            "message": "Resource has been exhausted (e.g. check quota).",
+            "status": "RESOURCE_EXHAUSTED",
+        }
+    }
+    mock_resp.text = "Quota exceeded"
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.return_value = mock_resp
+
+    with patch("httpx.Client", return_value=mock_client):
+        resp = provider.chat(prompt="Hello", context="Context")
+
+    assert resp.is_mock is False
+    assert "429" in resp.raw_error
+    assert "Gemini chat failed" in resp.content
+
+
+def test_gemini_fallback_model_retry_on_404():
+    """Verify that when primary model returns 404, fallback model is tried."""
+    from unittest.mock import patch, MagicMock
+
+    provider = GeminiLLMProvider(api_key="mock_key_for_fallback_test")
+    
+    # 1st call (primary) -> 404; 2nd call (fallback) -> 200
+    resp_404 = MagicMock()
+    resp_404.status_code = 404
+    resp_404.json.return_value = {"error": {"message": "Model not found"}}
+    
+    resp_200 = MagicMock()
+    resp_200.status_code = 200
+    resp_200.json.return_value = {
+        "candidates": [
+            {"content": {"parts": [{"text": "- Point one\n- Point two\n- Point three"}]}}
+        ]
+    }
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.post.side_effect = [resp_404, resp_200]
+
+    with patch("httpx.Client", return_value=mock_client):
+        resp = provider.summarize(title="Test", domain="test.com", text="Sample text")
+
+    assert resp.is_mock is False
+    assert resp.raw_error is None
+    assert len(resp.bullets) >= 2
+
+
+@pytest.mark.skipif(not _LIVE, reason="Live invalid key test requires internet connectivity.")
+def test_gemini_live_invalid_key_rejected():
+    """Real live call with intentionally invalid key confirms rejection without silent mock."""
+    provider = GeminiLLMProvider(api_key="AIzaSy_DEFINITELY_INVALID_KEY_12345")
+    resp = provider.summarize(title="Test", domain="test.com", text="Sample content")
+    assert resp.is_mock is False
+    assert resp.raw_error is not None
+    assert ("400" in resp.raw_error or "API key not valid" in resp.raw_error or "INVALID" in resp.raw_error)
+
 
 @pytest.mark.skipif(not _LIVE, reason="Live Gemini test requires GEMINI_API_KEY + network.")
 def test_gemini_live_summarize():
