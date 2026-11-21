@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 class AgentGraphState(TypedDict, total=False):
     """Typed State Schema for the Nexus AI LangGraph StateGraph."""
     sessionId: str
+    userId: Optional[str]
     goal: str
     url: str
     title: str

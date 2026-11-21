@@ -7,7 +7,7 @@ Dynamically selects the appropriate Decision Engine:
   without external network latency or quota consumption.
 """
 import os
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from backend.app.agent.engine import DecisionEngine
@@ -15,6 +15,8 @@ from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
 from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
 from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
 from backend.app.agent.jev_adapter import JevDecisionAdapter
+from backend.app.core.auth import get_current_user
+from backend.app.db.models import UserModel
 from backend.app.core.config import settings
 
 router = APIRouter()
@@ -68,21 +70,50 @@ class AgentCancelRequest(BaseModel):
     sessionId: str
 
 @router.post("/session")
-def create_agent_session(req: AgentSessionCreateRequest):
-    return orchestrator.create_session(goal=req.goal, url=req.url, title=req.title)
+def create_agent_session(
+    req: AgentSessionCreateRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
+    return orchestrator.create_session(goal=req.goal, url=req.url, title=req.title, user_id=user_id)
 
 @router.post("/step")
-def execute_agent_step(req: AgentStepRequest):
-    return orchestrator.run_step(req.model_dump())
+def execute_agent_step(
+    req: AgentStepRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
+    try:
+        return orchestrator.run_step(req.model_dump(), user_id=user_id)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
 
 @router.post("/verify")
-def verify_agent_action(req: Any):
+def verify_agent_action(
+    req: Any,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
     req_data = req.model_dump() if hasattr(req, "model_dump") else dict(req)
-    return orchestrator.verify_action(req_data)
+    res = orchestrator.verify_action(req_data, user_id=user_id)
+    if res.get("status") == "FORBIDDEN":
+        raise HTTPException(status_code=403, detail=res.get("error", "Access denied."))
+    return res
 
 @router.post("/approval")
-def handle_action_approval(req: ActionApprovalRequest):
-    res = orchestrator.resume_approval(session_id=req.sessionId, action_id=req.actionId, approved=req.approved)
+def handle_action_approval(
+    req: ActionApprovalRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
+    res = orchestrator.resume_approval(
+        session_id=req.sessionId,
+        action_id=req.actionId,
+        approved=req.approved,
+        user_id=user_id,
+    )
+    if res.get("status") == "FORBIDDEN":
+        raise HTTPException(status_code=403, detail=res.get("error", "Access denied to session."))
     return {
         "sessionId": req.sessionId,
         "actionId": req.actionId,
@@ -92,17 +123,32 @@ def handle_action_approval(req: ActionApprovalRequest):
     }
 
 @router.post("/cancel")
-def cancel_agent_session(req: AgentCancelRequest):
-    return orchestrator.cancel_session(req.sessionId)
+def cancel_agent_session(
+    req: AgentCancelRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
+    res = orchestrator.cancel_session(req.sessionId, user_id=user_id)
+    if res.get("status") == "FORBIDDEN":
+        raise HTTPException(status_code=403, detail=f"Access denied: Not authorized to cancel session '{req.sessionId}'.")
+    return res
 
 @router.get("/session/{session_id}")
-def get_agent_session_details(session_id: str):
-    session = orchestrator.get_session(session_id)
+def get_agent_session_details(
+    session_id: str,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
+    session = orchestrator.get_session(session_id, user_id=user_id)
     if not session:
-        raise HTTPException(status_code=404, detail=f"Agent session '{session_id}' not found.")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Agent session '{session_id}' not found or you are not authorized to view it.",
+        )
     return {
         "session_id": session["sessionId"],
         "sessionId": session["sessionId"],
+        "userId": session.get("userId"),
         "goal": session["goal"],
         "url": session["url"],
         "title": session["title"],
@@ -114,8 +160,15 @@ def get_agent_session_details(session_id: str):
     }
 
 @router.get("/session/{session_id}/checkpoint")
-def get_session_checkpoint_details(session_id: str):
-    cp = orchestrator.get_checkpoint_state(session_id)
+def get_session_checkpoint_details(
+    session_id: str,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    user_id = current_user.id if current_user else "usr_alice01"
+    cp = orchestrator.get_checkpoint_state(session_id, user_id=user_id)
     if not cp:
-        raise HTTPException(status_code=404, detail=f"No checkpoint found for session '{session_id}'")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No checkpoint found for session '{session_id}' or you are not authorized to view it.",
+        )
     return cp

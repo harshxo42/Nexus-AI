@@ -39,6 +39,18 @@ class Settings(BaseSettings):
     # Redis
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
+
+    # Authentication & JWT
+    JWT_SECRET: str = "nexus_dev_super_secret_jwt_signing_key_32bytes_min_2026"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ISSUER: str = "nexus-auth-service"
+    JWT_AUDIENCE: str = "nexus-browser-extension"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    OAUTH_DEV_MODE: bool = True  # Enabled ONLY for development & testing; fails closed in production
+    GOOGLE_OAUTH_CLIENT_ID: Optional[str] = None
+    GOOGLE_OAUTH_CLIENT_SECRET: Optional[str] = None
+    GOOGLE_OAUTH_ENABLED: bool = False  # Keep explicitly disabled until live Google credentials verified
     
     model_config = SettingsConfigDict(
         env_file=".env",

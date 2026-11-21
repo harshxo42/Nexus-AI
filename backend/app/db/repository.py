@@ -19,14 +19,19 @@ async def save_document_and_chunks(
     cleaned_text: str,
     chunks: List[Dict[str, Any]],
     vectors: List[List[float]],
+    user_id: Optional[str] = None,
 ) -> DocumentModel:
     """
     Persist document metadata and text chunks with vector embeddings.
-    Deduplication: If a document with the same URL exists, its metadata is updated
-    and existing chunks are replaced with the newly ingested chunks.
+    Deduplication: Scoped per user if user_id is provided. If a document with the same URL
+    exists for this user, its metadata is updated and existing chunks are replaced.
     """
-    # Deduplication check by URL
-    stmt = select(DocumentModel).where(DocumentModel.url == url)
+    # Deduplication check by URL and user_id
+    if user_id:
+        stmt = select(DocumentModel).where(DocumentModel.url == url, DocumentModel.user_id == user_id)
+    else:
+        stmt = select(DocumentModel).where(DocumentModel.url == url)
+
     res = await db.execute(stmt)
     existing_doc = res.scalar_one_or_none()
 
@@ -35,6 +40,8 @@ async def save_document_and_chunks(
         doc.title = title
         doc.domain = domain
         doc.cleaned_text = cleaned_text
+        if user_id:
+            doc.user_id = user_id
         # Delete old chunks
         await db.execute(delete(ChunkModel).where(ChunkModel.document_id == doc.id))
         await db.flush()
@@ -44,6 +51,7 @@ async def save_document_and_chunks(
             title=title,
             domain=domain,
             cleaned_text=cleaned_text,
+            user_id=user_id,
         )
         db.add(doc)
         await db.flush()
@@ -66,8 +74,9 @@ async def save_document_and_chunks(
 async def list_documents(
     db: AsyncSession,
     limit: int = 50,
+    user_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """List saved documents with their associated chunk counts."""
+    """List saved documents with their associated chunk counts scoped to user."""
     stmt = (
         select(
             DocumentModel.id,
@@ -75,10 +84,17 @@ async def list_documents(
             DocumentModel.url,
             DocumentModel.domain,
             DocumentModel.created_at,
+            DocumentModel.user_id,
             func.count(ChunkModel.id).label("chunks_count"),
         )
         .outerjoin(ChunkModel, DocumentModel.id == ChunkModel.document_id)
-        .group_by(DocumentModel.id)
+    )
+
+    if user_id is not None:
+        stmt = stmt.where(DocumentModel.user_id == user_id)
+
+    stmt = (
+        stmt.group_by(DocumentModel.id)
         .order_by(DocumentModel.created_at.desc())
         .limit(limit)
     )
@@ -92,6 +108,7 @@ async def list_documents(
             "domain": r.domain,
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "chunks_count": r.chunks_count,
+            "user_id": r.user_id,
         }
         for r in rows
     ]
@@ -100,9 +117,13 @@ async def list_documents(
 async def delete_document(
     db: AsyncSession,
     document_id: int,
+    user_id: Optional[str] = None,
 ) -> bool:
-    """Delete a document and its cascading chunks by ID."""
+    """Delete a document and its cascading chunks by ID, ensuring user authorization."""
     stmt = select(DocumentModel).where(DocumentModel.id == document_id)
+    if user_id is not None:
+        stmt = stmt.where(DocumentModel.user_id == user_id)
+
     res = await db.execute(stmt)
     doc = res.scalar_one_or_none()
     if not doc:
@@ -117,9 +138,10 @@ async def search_chunks_by_vector(
     query_vector: List[float],
     limit: int = 5,
     min_similarity: Optional[float] = None,
+    user_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Semantic vector search over chunks.
+    Semantic vector search over chunks scoped to user_id.
     Uses pgvector's HNSW cosine distance operator (<=>) in PostgreSQL.
     Falls back gracefully to in-memory cosine similarity in SQLite / test environments.
     """
@@ -129,7 +151,6 @@ async def search_chunks_by_vector(
     # 1. Native pgvector path for PostgreSQL
     if dialect_name == "postgresql":
         try:
-            # 1 - (embedding_vec <=> query_vector) = cosine similarity
             cos_dist = ChunkModel.embedding_vec.cosine_distance(query_vector)
             stmt = (
                 select(
@@ -139,9 +160,11 @@ async def search_chunks_by_vector(
                 )
                 .join(DocumentModel, ChunkModel.document_id == DocumentModel.id)
                 .where(ChunkModel.embedding_vec.is_not(None))
-                .order_by(cos_dist)
-                .limit(limit * 2 if min_similarity else limit)
             )
+            if user_id is not None:
+                stmt = stmt.where(DocumentModel.user_id == user_id)
+
+            stmt = stmt.order_by(cos_dist).limit(limit * 2 if min_similarity else limit)
             result = await db.execute(stmt)
             rows = result.all()
 
@@ -159,16 +182,20 @@ async def search_chunks_by_vector(
                     "content": chunk.content,
                     "similarity": sim_float,
                     "metadata": chunk.metadata_json or {},
+                    "user_id": doc.user_id,
                 })
             return scored[:limit]
         except Exception:
-            # If native pgvector operator errors, fallback to manual python calculation
             pass
 
     # 2. Universal fallback path (SQLite or fallback)
-    result = await db.execute(
-        select(ChunkModel, DocumentModel).join(DocumentModel, ChunkModel.document_id == DocumentModel.id)
+    stmt_fallback = select(ChunkModel, DocumentModel).join(
+        DocumentModel, ChunkModel.document_id == DocumentModel.id
     )
+    if user_id is not None:
+        stmt_fallback = stmt_fallback.where(DocumentModel.user_id == user_id)
+
+    result = await db.execute(stmt_fallback)
     rows = result.all()
 
     scored: List[Dict[str, Any]] = []
@@ -187,6 +214,7 @@ async def search_chunks_by_vector(
                 "content": chunk.content,
                 "similarity": round(sim, 4),
                 "metadata": chunk.metadata_json or {},
+                "user_id": doc.user_id,
             })
 
     scored.sort(key=lambda x: x["similarity"], reverse=True)
@@ -200,6 +228,7 @@ async def record_agent_session_and_action(
     url: str,
     title: Optional[str],
     action: Dict[str, Any],
+    user_id: Optional[str] = None,
 ) -> ActionTraceModel:
     res = await db.execute(select(AgentSessionModel).where(AgentSessionModel.session_id == session_id))
     session = res.scalar_one_or_none()
@@ -207,6 +236,7 @@ async def record_agent_session_and_action(
     if not session:
         session = AgentSessionModel(
             session_id=session_id,
+            user_id=user_id,
             goal=goal,
             url=url,
             title=title,
@@ -217,6 +247,8 @@ async def record_agent_session_and_action(
     else:
         session.status = "running"
         session.url = url
+        if user_id:
+            session.user_id = user_id
         if title:
             session.title = title
 
@@ -260,8 +292,13 @@ async def update_action_approval(
 async def get_agent_session(
     db: AsyncSession,
     session_id: str,
+    user_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    res = await db.execute(select(AgentSessionModel).where(AgentSessionModel.session_id == session_id))
+    stmt = select(AgentSessionModel).where(AgentSessionModel.session_id == session_id)
+    if user_id is not None:
+        stmt = stmt.where(AgentSessionModel.user_id == user_id)
+
+    res = await db.execute(stmt)
     session = res.scalar_one_or_none()
     if not session:
         return None
@@ -275,6 +312,7 @@ async def get_agent_session(
 
     return {
         "session_id": session.session_id,
+        "user_id": session.user_id,
         "goal": session.goal,
         "url": session.url,
         "title": session.title,
@@ -343,8 +381,10 @@ async def save_job_analysis(
     matched_skills: List[str],
     missing_skills: List[str],
     recommendations: Optional[List[str]] = None,
+    user_id: Optional[str] = None,
 ) -> JobAnalysisModel:
     analysis = JobAnalysisModel(
+        user_id=user_id,
         job_title=job_title,
         company=company,
         url=url,
@@ -357,3 +397,16 @@ async def save_job_analysis(
     db.add(analysis)
     await db.flush()
     return analysis
+
+
+async def list_job_analyses(
+    db: AsyncSession,
+    user_id: Optional[str] = None,
+    limit: int = 50,
+) -> List[JobAnalysisModel]:
+    stmt = select(JobAnalysisModel)
+    if user_id is not None:
+        stmt = stmt.where(JobAnalysisModel.user_id == user_id)
+    stmt = stmt.order_by(JobAnalysisModel.created_at.desc()).limit(limit)
+    res = await db.execute(stmt)
+    return list(res.scalars().all())

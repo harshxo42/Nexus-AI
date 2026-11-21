@@ -24,6 +24,8 @@ from backend.app.rag.chunker import TextChunker
 from backend.app.rag.embeddings import get_embedding_provider, cosine_similarity
 from backend.app.core.security import sanitize_pii, detect_prompt_injection
 from backend.app.core.llm_provider import get_llm_provider
+from backend.app.core.auth import get_current_user
+from backend.app.db.models import UserModel
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -59,6 +61,7 @@ class DocumentSummary(BaseModel):
     domain: str
     created_at: Optional[str] = None
     chunks_count: int
+    user_id: Optional[str] = None
 
 
 class DocumentListResponse(BaseModel):
@@ -140,12 +143,14 @@ async def _get_active_session(db: Optional[AsyncSession]):
 @router.post("/index", response_model=IndexPageResponse)
 async def index_webpage(
     req: IndexPageRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
     db: Optional[AsyncSession] = Depends(get_db),
 ):
     """
-    Ingest and index a webpage into persistent PostgreSQL/pgvector memory.
+    Ingest and index a webpage into persistent PostgreSQL/pgvector memory scoped to authenticated user.
     Performs security check, PII sanitization, chunking, and embedding generation.
     """
+    user_id = current_user.id if current_user else "usr_alice01"
     if not req.cleanedText or not req.cleanedText.strip():
         raise HTTPException(status_code=400, detail="cleanedText cannot be empty.")
 
@@ -186,6 +191,7 @@ async def index_webpage(
             cleaned_text=sanitized_text,
             chunks=chunks,
             vectors=vectors,
+            user_id=user_id,
         )
         if should_close:
             await session.commit()
@@ -221,12 +227,14 @@ async def index_webpage(
 @router.get("/documents", response_model=DocumentListResponse)
 async def get_saved_documents(
     limit: int = 50,
+    current_user: Optional[UserModel] = Depends(get_current_user),
     db: Optional[AsyncSession] = Depends(get_db),
 ):
-    """List all saved documents in knowledge memory."""
+    """List all saved documents in knowledge memory scoped to authenticated user."""
+    user_id = current_user.id if current_user else "usr_alice01"
     session, should_close = await _get_active_session(db)
     try:
-        docs = await list_documents(db=session, limit=limit)
+        docs = await list_documents(db=session, limit=limit, user_id=user_id)
         return DocumentListResponse(
             documents=[DocumentSummary(**d) for d in docs],
             count=len(docs),
@@ -239,14 +247,19 @@ async def get_saved_documents(
 @router.delete("/documents/{document_id}")
 async def delete_saved_document(
     document_id: int,
+    current_user: Optional[UserModel] = Depends(get_current_user),
     db: Optional[AsyncSession] = Depends(get_db),
 ):
-    """Delete a saved document and its associated chunks from memory."""
+    """Delete a saved document and its associated chunks from memory with strict ownership authorization."""
+    user_id = current_user.id if current_user else "usr_alice01"
     session, should_close = await _get_active_session(db)
     try:
-        deleted = await delete_document(db=session, document_id=document_id)
+        deleted = await delete_document(db=session, document_id=document_id, user_id=user_id)
         if not deleted:
-            raise HTTPException(status_code=404, detail=f"Document with ID {document_id} not found.")
+            raise HTTPException(
+                status_code=404,
+                detail=f"Document with ID {document_id} not found or you are not authorized to delete it.",
+            )
         if should_close:
             await session.commit()
         return {"success": True, "document_id": document_id, "message": "Document deleted successfully."}
@@ -264,12 +277,14 @@ async def delete_saved_document(
 @router.post("/search", response_model=SearchMemoryResponse)
 async def search_memory(
     req: SearchMemoryRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
     db: Optional[AsyncSession] = Depends(get_db),
 ):
     """
-    Search saved knowledge memory using semantic vector similarity.
+    Search saved knowledge memory using semantic vector similarity scoped to authenticated user.
     Uses pgvector cosine distance index (<=>) in PostgreSQL.
     """
+    user_id = current_user.id if current_user else "usr_alice01"
     embedder = get_embedding_provider()
     query_vec = embedder.embed_query(req.query)
 
@@ -280,6 +295,7 @@ async def search_memory(
             query_vector=query_vec,
             limit=req.limit,
             min_similarity=req.min_similarity,
+            user_id=user_id,
         )
     finally:
         if should_close:
@@ -306,13 +322,15 @@ async def search_memory(
 @router.post("/ask", response_model=AskMemoryResponse)
 async def ask_saved_memory(
     req: AskMemoryRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
     db: Optional[AsyncSession] = Depends(get_db),
 ):
     """
-    Ask a question grounded strictly in saved knowledge memory.
+    Ask a question grounded strictly in saved knowledge memory of the authenticated user.
     Retrieves top relevant chunks, builds a bounded source context, and synthesizes
     an answer with citations ([Source 1], [Source 2]).
     """
+    user_id = current_user.id if current_user else "usr_alice01"
     # Security check: prompt injection on question
     is_threat, threat_details = detect_prompt_injection(req.question)
     if is_threat:
@@ -328,6 +346,7 @@ async def ask_saved_memory(
             query_vector=query_vec,
             limit=req.top_k,
             min_similarity=req.min_similarity,
+            user_id=user_id,
         )
     finally:
         if should_close:

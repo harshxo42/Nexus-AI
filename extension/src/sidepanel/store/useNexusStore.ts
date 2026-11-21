@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import { PageContext, InteractiveElement, BrowserActionIntent, ActionVerificationResult } from '../../types/messages';
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string;
+  picture?: string;
+  provider: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system' | 'agent-action';

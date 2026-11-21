@@ -1,8 +1,9 @@
 from fastapi import APIRouter
-from backend.app.api.v1 import context, agent, rag, jobs, tabs
+from backend.app.api.v1 import auth, context, agent, rag, jobs, tabs
 
 api_router = APIRouter()
 
+api_router.include_router(auth.router, prefix="/auth", tags=["Authentication & OAuth"])
 api_router.include_router(context.router, prefix="/context", tags=["Contextual AI"])
 api_router.include_router(agent.router, prefix="/agent", tags=["Agentic Automation"])
 api_router.include_router(rag.router, prefix="/rag", tags=["RAG Memory"])

@@ -29,6 +29,7 @@ class BrowserAction(BaseModel):
 
 class AgentState(BaseModel):
     sessionId: Optional[str] = None
+    userId: Optional[str] = "anonymous"
     goal: str
     url: str
     title: str

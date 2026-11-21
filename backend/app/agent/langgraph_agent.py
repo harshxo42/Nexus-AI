@@ -26,6 +26,7 @@ from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
 from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
 from backend.app.agent.jev_adapter import JevDecisionAdapter
 from backend.app.agent.graph import build_nexus_state_graph, AgentGraphState
+from backend.app.agent.checkpoint_factory import get_durable_checkpointer
 from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,10 @@ class NexusAgentOrchestrator:
     """
     Real LangGraph-orchestrated browser agent coordinating the 7-phase execution protocol:
     Observe -> Plan -> Decide -> Validate -> Approve -> Execute -> Verify
+    Features:
+    - User-bound thread isolation ({user_id}:{session_id})
+    - Durable checkpointing backed by PostgreSQL / SqliteSaver
+    - HITL interruption & resumption via Command(resume=...)
     """
 
     def __init__(self, engine: Optional[DecisionEngine] = None, checkpointer: Optional[Any] = None):
@@ -51,15 +56,22 @@ class NexusAgentOrchestrator:
         else:
             self.engine = DeterministicMockDecisionAdapter()
 
-        self.checkpointer = checkpointer if checkpointer is not None else MemorySaver()
+        self.checkpointer = checkpointer if checkpointer is not None else get_durable_checkpointer()
         self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
         self.active_sessions: Dict[str, AgentState] = {}
 
-    def create_session(self, goal: str, url: str, title: Optional[str] = None) -> Dict[str, Any]:
-        """Initializes a new stateful agent session with unique thread ID."""
+    def _get_thread_id(self, session_id: str, user_id: Optional[str] = None) -> str:
+        """Constructs user-bound thread identifier to prevent cross-user checkpoint access."""
+        if user_id and user_id not in ("anonymous", "legacy"):
+            return f"{user_id}:{session_id}"
+        return session_id
+
+    def create_session(self, goal: str, url: str, title: Optional[str] = None, user_id: str = "anonymous") -> Dict[str, Any]:
+        """Initializes a new stateful agent session with user-bound thread ID."""
         session_id = f"sess-{uuid.uuid4().hex[:12]}"
         state = AgentState(
             sessionId=session_id,
+            userId=user_id,
             goal=goal,
             url=url,
             title=title or "Untitled Page",
@@ -68,6 +80,7 @@ class NexusAgentOrchestrator:
         self.active_sessions[session_id] = state
         return {
             "sessionId": session_id,
+            "userId": user_id,
             "goal": goal,
             "url": url,
             "title": title or "Untitled Page",
@@ -75,15 +88,22 @@ class NexusAgentOrchestrator:
             "createdAt": time.time(),
         }
 
-    def run_step(self, raw_state: Dict[str, Any]) -> Dict[str, Any]:
+    def run_step(self, raw_state: Dict[str, Any], user_id: str = "anonymous") -> Dict[str, Any]:
         """
         Executes one step through the LangGraph StateGraph.
         Returns execution result or APPROVAL_REQUIRED gate.
+        Enforces user ownership against cross-user tampering.
         """
         start_time = time.time()
         session_id = raw_state.get("sessionId") or raw_state.get("session_id")
         if not session_id:
             session_id = f"sess-{uuid.uuid4().hex[:12]}"
+
+        # Validate multi-user ownership
+        session_state = self.active_sessions.get(session_id)
+        if session_state and session_state.userId and session_state.userId not in ("anonymous", "legacy"):
+            if user_id != "anonymous" and session_state.userId != user_id:
+                raise PermissionError(f"Access denied: Session '{session_id}' belongs to user '{session_state.userId}'")
 
         goal = raw_state.get("goal", "Browse page")
         url = raw_state.get("url", "")
@@ -92,10 +112,10 @@ class NexusAgentOrchestrator:
         raw_elements = raw_state.get("elements", [])
 
         # Ensure session is registered
-        session_state = self.active_sessions.get(session_id)
         if not session_state:
             session_state = AgentState(
                 sessionId=session_id,
+                userId=user_id,
                 goal=goal,
                 url=url,
                 title=title,
@@ -105,10 +125,13 @@ class NexusAgentOrchestrator:
         else:
             session_state.url = url
             session_state.title = title
+            if user_id != "anonymous" and session_state.userId == "anonymous":
+                session_state.userId = user_id
 
         # Build LangGraph input state
         graph_input: AgentGraphState = {
             "sessionId": session_id,
+            "userId": session_state.userId,
             "goal": goal,
             "url": url,
             "title": title,
@@ -121,7 +144,8 @@ class NexusAgentOrchestrator:
             "isApproved": False,
         }
 
-        cfg = {"configurable": {"thread_id": session_id}}
+        thread_id = self._get_thread_id(session_id, session_state.userId)
+        cfg = {"configurable": {"thread_id": thread_id}}
 
         # Invoke LangGraph StateGraph
         result = self.graph.invoke(graph_input, config=cfg)
@@ -213,13 +237,27 @@ class NexusAgentOrchestrator:
             "latency_ms": latency_ms,
         }
 
-    def resume_approval(self, session_id: str, action_id: str, approved: bool) -> Dict[str, Any]:
+    def resume_approval(self, session_id: str, action_id: str, approved: bool, user_id: str = "anonymous") -> Dict[str, Any]:
         """
         Resumes a paused LangGraph StateGraph from its durable checkpoint.
         Passes user approval decision via langgraph.types.Command(resume=...).
+        Enforces user ownership against cross-user tampering.
         """
-        cfg = {"configurable": {"thread_id": session_id}}
         session_state = self.active_sessions.get(session_id)
+        if session_state and session_state.userId and session_state.userId not in ("anonymous", "legacy"):
+            if user_id != "anonymous" and session_state.userId != user_id:
+                return {
+                    "sessionId": session_id,
+                    "actionId": action_id,
+                    "approved": False,
+                    "status": "FORBIDDEN",
+                    "resumed": False,
+                    "error": f"Access denied: Session '{session_id}' belongs to user '{session_state.userId}'",
+                }
+
+        effective_user_id = session_state.userId if session_state and session_state.userId else user_id
+        thread_id = self._get_thread_id(session_id, effective_user_id)
+        cfg = {"configurable": {"thread_id": thread_id}}
 
         try:
             resumed = self.graph.invoke(
@@ -251,7 +289,7 @@ class NexusAgentOrchestrator:
                 "error": str(e),
             }
 
-    def verify_action(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    def verify_action(self, req: Dict[str, Any], user_id: str = "anonymous") -> Dict[str, Any]:
         """
         Outcome validation for phase 6 & 7: EXECUTE & VERIFY.
         Evaluates post-action state mutations and updates agent session state.
@@ -265,6 +303,15 @@ class NexusAgentOrchestrator:
         session_id = req.get("sessionId") or req.get("session_id")
 
         state = self.active_sessions.get(session_id) if session_id else None
+        if state and state.userId and state.userId not in ("anonymous", "legacy"):
+            if user_id != "anonymous" and state.userId != user_id:
+                return {
+                    "status": "FORBIDDEN",
+                    "actionId": action_id,
+                    "success": False,
+                    "error": f"Access denied: Session belongs to '{state.userId}'",
+                    "verified": False,
+                }
 
         if not success or error:
             # Idempotent actions can safely retry; non-idempotent cannot
@@ -291,20 +338,28 @@ class NexusAgentOrchestrator:
             "verified": True,
         }
 
-    def cancel_session(self, session_id: str) -> Dict[str, Any]:
-        """Safely cancels an active agent session."""
-        if session_id in self.active_sessions:
-            self.active_sessions[session_id].status = "CANCELLED"
+    def cancel_session(self, session_id: str, user_id: str = "anonymous") -> Dict[str, Any]:
+        """Safely cancels an active agent session with ownership validation."""
+        session_state = self.active_sessions.get(session_id)
+        if session_state:
+            if session_state.userId and session_state.userId not in ("anonymous", "legacy"):
+                if user_id != "anonymous" and session_state.userId != user_id:
+                    return {"sessionId": session_id, "success": False, "status": "FORBIDDEN"}
+            session_state.status = "CANCELLED"
             return {"sessionId": session_id, "success": True, "status": "CANCELLED"}
         return {"sessionId": session_id, "success": False, "status": "NOT_FOUND"}
 
-    def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
-        """Returns details and history of an active agent session."""
+    def get_session(self, session_id: str, user_id: str = "anonymous") -> Optional[Dict[str, Any]]:
+        """Returns details and history of an active agent session with ownership validation."""
         state = self.active_sessions.get(session_id)
         if not state:
             return None
+        if state.userId and state.userId not in ("anonymous", "legacy"):
+            if user_id != "anonymous" and state.userId != user_id:
+                return None  # Prevent IDOR: hide existence or deny cross-user access
         return {
             "sessionId": state.sessionId,
+            "userId": state.userId,
             "goal": state.goal,
             "url": state.url,
             "title": state.title,
@@ -313,9 +368,16 @@ class NexusAgentOrchestrator:
             "stepHistory": state.stepHistory,
         }
 
-    def get_checkpoint_state(self, session_id: str) -> Optional[Dict[str, Any]]:
+    def get_checkpoint_state(self, session_id: str, user_id: str = "anonymous") -> Optional[Dict[str, Any]]:
         """Retrieves raw LangGraph checkpoint snapshot for debugging and auditing."""
-        cfg = {"configurable": {"thread_id": session_id}}
+        session_state = self.active_sessions.get(session_id)
+        if session_state and session_state.userId and session_state.userId not in ("anonymous", "legacy"):
+            if user_id != "anonymous" and session_state.userId != user_id:
+                return None
+
+        effective_user_id = session_state.userId if session_state and session_state.userId else user_id
+        thread_id = self._get_thread_id(session_id, effective_user_id)
+        cfg = {"configurable": {"thread_id": thread_id}}
         snapshot = self.graph.get_state(cfg)
         if snapshot:
             return {

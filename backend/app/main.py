@@ -3,6 +3,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.core.config import settings
+from backend.app.core.rate_limiter import RateLimiterMiddleware
 from backend.app.api.v1.router import api_router
 from backend.app.db.session import init_db
 
@@ -13,6 +14,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.core.config import settings
+from backend.app.core.rate_limiter import RateLimiterMiddleware
 from backend.app.api.v1.router import api_router
 from backend.app.db.session import init_db
 
@@ -56,10 +58,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Configure Rate Limiting Middleware
+app.add_middleware(RateLimiterMiddleware)
+
 # Configure CORS for Extension and Web dashboards
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allows chrome-extension:// origins
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

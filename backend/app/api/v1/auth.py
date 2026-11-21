@@ -1,0 +1,370 @@
+"""
+Nexus AI — OAuth 2.0 PKCE & Authentication Endpoints.
+
+Provides:
+- GET  /api/v1/auth/providers  : List available identity providers and status
+- POST /api/v1/auth/authorize  : OAuth 2.0 PKCE authorization endpoint (with dev personas)
+- POST /api/v1/auth/token      : PKCE token exchange (generates PyJWT access token + refresh token)
+- POST /api/v1/auth/refresh    : Refresh token rotation with reuse/replay attack protection
+- GET  /api/v1/auth/me         : Current authenticated user profile
+- POST /api/v1/auth/logout     : Session termination and token revocation
+"""
+import time
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Any, Optional
+
+from fastapi import APIRouter, HTTPException, Depends, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update, delete
+
+from backend.app.core.config import settings
+from backend.app.core.auth import (
+    AUTH_CODE_STORE,
+    DEV_USERS,
+    verify_pkce,
+    create_access_token,
+    generate_refresh_token_pair,
+    hash_refresh_token,
+    get_or_create_user,
+    get_current_user,
+)
+from backend.app.db.models import UserModel, RefreshTokenModel
+from backend.app.db.session import get_db
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+# ── Schemas ──────────────────────────────────────────────────────────────────
+
+class AuthorizeRequest(BaseModel):
+    client_id: str = Field(..., description="Client identifier (e.g. nexus-extension)")
+    redirect_uri: str = Field(..., description="Redirect URI registered for extension")
+    response_type: str = Field(default="code", description="OAuth 2.0 response type")
+    code_challenge: str = Field(..., description="RFC 7636 PKCE S256 code challenge")
+    code_challenge_method: str = Field(default="S256", description="Must be S256")
+    state: str = Field(..., description="Client state parameter to prevent CSRF")
+    persona: Optional[str] = Field(default="alice", description="Dev persona ('alice' or 'bob') for local test mode")
+
+
+class AuthorizeResponse(BaseModel):
+    code: str
+    state: str
+    redirect_uri: str
+    expires_in: int
+
+
+class TokenRequest(BaseModel):
+    grant_type: str = Field(default="authorization_code")
+    code: str = Field(..., description="Single-use authorization code")
+    redirect_uri: str = Field(...)
+    client_id: str = Field(...)
+    code_verifier: str = Field(..., description="PKCE code_verifier string (43-128 chars)")
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(..., description="Refresh token for rotating access tokens")
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    refresh_token: str
+    user: Dict[str, Any]
+
+
+class UserProfileResponse(BaseModel):
+    id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    provider: str
+    created_at: Optional[str] = None
+
+
+# ── Endpoints ────────────────────────────────────────────────────────────────
+
+@router.get("/providers")
+def get_auth_providers():
+    """Returns available identity providers and their runtime configuration."""
+    is_dev = settings.OAUTH_DEV_MODE and settings.NEXUS_ENV != "production"
+    return {
+        "local_dev": {
+            "enabled": is_dev,
+            "description": "Isolated development & automated test authentication provider with Alice & Bob personas",
+            "personas": list(DEV_USERS.keys()) if is_dev else [],
+        },
+        "google_oauth": {
+            "enabled": settings.GOOGLE_OAUTH_ENABLED and bool(settings.GOOGLE_OAUTH_CLIENT_ID),
+            "client_id_configured": bool(settings.GOOGLE_OAUTH_CLIENT_ID),
+            "status": "active" if (settings.GOOGLE_OAUTH_ENABLED and settings.GOOGLE_OAUTH_CLIENT_ID) else "pending_configuration",
+        },
+    }
+
+
+@router.post("/authorize", response_model=AuthorizeResponse)
+def oauth_authorize(req: AuthorizeRequest):
+    """
+    OAuth 2.0 PKCE Authorization Endpoint.
+    Validates PKCE parameters, generates single-use code, and binds to client.
+    """
+    if req.code_challenge_method != "S256":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported code_challenge_method. Only 'S256' is permitted.",
+        )
+
+    if not req.code_challenge or len(req.code_challenge) < 32:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid code_challenge parameter.",
+        )
+
+    # Validate Dev Persona security
+    persona_key = (req.persona or "alice").lower()
+    if persona_key not in DEV_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown persona '{req.persona}'. Supported personas: {list(DEV_USERS.keys())}",
+        )
+
+    # STRICT SECURITY: In production, dev personas are disabled unconditionally
+    if settings.NEXUS_ENV == "production" or not settings.OAUTH_DEV_MODE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Development test accounts are strictly disabled in production.",
+        )
+
+    user_info = DEV_USERS[persona_key]
+
+    import secrets
+    auth_code = f"authcode_{secrets.token_urlsafe(32)}"
+
+    # Store code with 5-minute lifespan
+    AUTH_CODE_STORE[auth_code] = {
+        "code_challenge": req.code_challenge,
+        "code_challenge_method": req.code_challenge_method,
+        "client_id": req.client_id,
+        "redirect_uri": req.redirect_uri,
+        "user_id": user_info["id"],
+        "email": user_info["email"],
+        "name": user_info["name"],
+        "picture": user_info["picture"],
+        "created_at": time.time(),
+        "expires_at": time.time() + 300,  # 5 minutes
+    }
+
+    logger.info(f"[Nexus AI Auth] Issued single-use auth code for persona '{persona_key}' ({user_info['email']})")
+
+    return AuthorizeResponse(
+        code=auth_code,
+        state=req.state,
+        redirect_uri=req.redirect_uri,
+        expires_in=300,
+    )
+
+
+@router.post("/token", response_model=TokenResponse)
+async def oauth_token(req: TokenRequest, db: AsyncSession = Depends(get_db)):
+    """
+    OAuth 2.0 PKCE Token Exchange Endpoint.
+    Consumes authorization code atomically and verifies PKCE S256 challenge.
+    """
+    if req.grant_type != "authorization_code":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported grant_type. Only 'authorization_code' is accepted.",
+        )
+
+    # 1. ATOMIC SINGLE-USE CONSUMPTION: Pop code immediately
+    code_data = AUTH_CODE_STORE.pop(req.code, None)
+    if not code_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authorization code is invalid, already used, or expired.",
+        )
+
+    # 2. Expiry check
+    if time.time() > code_data["expires_at"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authorization code has expired. Please authorize again.",
+        )
+
+    # 3. Client & Redirect URI binding check
+    if req.redirect_uri != code_data["redirect_uri"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Redirect URI does not match authorization request.",
+        )
+
+    # 4. PKCE S256 Cryptographic Verification
+    is_valid_pkce = verify_pkce(req.code_verifier, code_data["code_challenge"])
+    if not is_valid_pkce:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PKCE code_verifier challenge verification failed.",
+        )
+
+    # 5. Provision / fetch user in database
+    user = await get_or_create_user(
+        db=db,
+        user_id=code_data["user_id"],
+        email=code_data["email"],
+        name=code_data["name"],
+        picture=code_data["picture"],
+        provider="local",
+    )
+
+    # 6. Generate PyJWT access token
+    access_token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        name=user.name,
+    )
+
+    # 7. Generate refresh token & persist hash
+    raw_refresh, token_hash = generate_refresh_token_pair()
+    refresh_record = RefreshTokenModel(
+        token_hash=token_hash,
+        user_id=user.id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        revoked=False,
+    )
+    db.add(refresh_record)
+    await db.commit()
+
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        refresh_token=raw_refresh,
+        user={
+            "id": user.id,
+            "email": user.email,
+            "name": user.name,
+            "picture": user.picture,
+            "provider": user.provider,
+        },
+    )
+
+
+@router.post("/refresh", response_model=TokenResponse)
+async def oauth_refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Refresh Token Rotation Endpoint.
+    Includes replay/reuse detection: if a revoked token is presented, all user sessions are terminated.
+    """
+    token_hash = hash_refresh_token(req.refresh_token)
+
+    stmt = select(RefreshTokenModel).where(RefreshTokenModel.token_hash == token_hash)
+    res = await db.execute(stmt)
+    token_record = res.scalar_one_or_none()
+
+    if not token_record:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token.",
+        )
+
+    # REPLAY DETECTION: Token reuse of an already-revoked refresh token!
+    if token_record.revoked:
+        logger.warning(f"[Nexus AI Security] Refresh token reuse detected for user {token_record.user_id}! Revoking all tokens.")
+        # Revoke ALL tokens for this compromised user
+        await db.execute(
+            update(RefreshTokenModel)
+            .where(RefreshTokenModel.user_id == token_record.user_id)
+            .values(revoked=True)
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token reuse detected. All sessions have been revoked for your security.",
+        )
+
+    # Expiration check
+    if token_record.expires_at < datetime.now(timezone.utc):
+        token_record.revoked = True
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has expired. Please sign in again.",
+        )
+
+    # Fetch User
+    stmt_user = select(UserModel).where(UserModel.id == token_record.user_id)
+    res_user = await db.execute(stmt_user)
+    user = res_user.scalar_one_or_none()
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account associated with refresh token is invalid or inactive.",
+        )
+
+    # ROTATION: Revoke current refresh token and issue new pair
+    token_record.revoked = True
+
+    new_access_token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        name=user.name,
+    )
+
+    new_raw_refresh, new_token_hash = generate_refresh_token_pair()
+    new_record = RefreshTokenModel(
+        token_hash=new_token_hash,
+        user_id=user.id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        revoked=False,
+    )
+    db.add(new_record)
+    await db.commit()
+
+    return TokenResponse(
+        access_token=new_access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        refresh_token=new_raw_refresh,
+        user={
+            "id": user.id,
+            "email": user.email,
+            "name": user.name,
+            "picture": user.picture,
+            "provider": user.provider,
+        },
+    )
+
+
+@router.get("/me", response_model=UserProfileResponse)
+def get_user_profile(current_user: UserModel = Depends(get_current_user)):
+    """Returns profile for the current authenticated user."""
+    return UserProfileResponse(
+        id=current_user.id,
+        email=current_user.email,
+        name=current_user.name,
+        picture=current_user.picture,
+        provider=current_user.provider,
+        created_at=current_user.created_at.isoformat() if current_user.created_at else None,
+    )
+
+
+@router.post("/logout")
+async def oauth_logout(
+    current_user: UserModel = Depends(get_current_user),
+    req: Optional[RefreshRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Revokes refresh token and logs out the current authenticated user."""
+    if req and req.refresh_token:
+        token_hash = hash_refresh_token(req.refresh_token)
+        await db.execute(
+            update(RefreshTokenModel)
+            .where(RefreshTokenModel.token_hash == token_hash, RefreshTokenModel.user_id == current_user.id)
+            .values(revoked=True)
+        )
+        await db.commit()
+
+    return {"success": True, "message": "Successfully logged out."}
