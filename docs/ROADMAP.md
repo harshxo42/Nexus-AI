@@ -49,6 +49,29 @@
 
 ## Phase C — Agentic Automation & LangGraph (Milestones 6 & 7 ✅)
 
+---
+
+## Phase I — Production Authentication, Multi-User Isolation & Durable State (Milestone 8 ✅)
+
+> OAuth 2.0 PKCE, PyJWT, multi-user database scoping, and durable LangGraph checkpoint recovery. **Status: Implemented & Verified.**
+
+| Feature | Status | Notes |
+| :--- | :--- | :--- |
+| RFC 7636 PKCE S256 | ✅ | Web Crypto API client + SHA256 challenge validation |
+| PyJWT Authentication | ✅ | Issuer, audience, expiration, and signature verification with PyJWT 2.15.1 |
+| Single-Use Auth Codes | ✅ | 5-minute single-use authorization code exchange |
+| Refresh Token Rotation | ✅ | SHA-256 hashed storage, rotation, and replay detection revoking compromised sessions |
+| Isolated Dev Personas | ✅ | Alice & Bob personas for offline/testing; strictly blocked in production (`NEXUS_ENV=production`) |
+| Multi-User DB Scoping | ✅ | Documents, chunks, agent sessions, and job analyses scoped to authenticated user ID (anti-IDOR) |
+| Durable LangGraph Checkpointing | ✅ | Official `langgraph-checkpoint-sqlite` and `langgraph-checkpoint-postgres` |
+| Backend Restart Recovery | ✅ | Seamless resumption of interrupted approval gates across server restarts |
+| Sidepanel Login UI | ✅ | Login modal, user header chip, token persistence in `chrome.storage.local` |
+| Rate Limiting Engine | ✅ | Redis-backed sliding window with in-memory fallback and HTTP 429 Retry-After |
+
+---
+
+## Phase J — Cloud Deployment & Web Store (Planned)
+
 > Real stateful multi-step browser agent with genuine LangGraph StateGraph orchestration. **Status: Implemented & Verified.**
 
 | Feature | Status | Notes |

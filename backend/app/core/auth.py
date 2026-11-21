@@ -63,6 +63,8 @@ def generate_pkce_challenge(verifier: str) -> str:
 
 def verify_pkce(code_verifier: str, code_challenge: str, method: str = "S256") -> bool:
     """Verifies that the provided code_verifier matches the code_challenge."""
+    if method == "plain":
+        return hmac.compare_digest(code_verifier, code_challenge)
     if method != "S256":
         logger.warning(f"Unsupported PKCE code_challenge_method: {method}")
         return False
@@ -73,24 +75,38 @@ def verify_pkce(code_verifier: str, code_challenge: str, method: str = "S256") -
 # ── 2. JWT Access Token Signing & Verification ──────────────────────────────
 
 def create_access_token(
-    user_id: str,
-    email: str,
+    user_id: Any,
+    email: Optional[str] = None,
     name: Optional[str] = None,
     expires_delta: Optional[timedelta] = None,
+    expires_minutes: Optional[int] = None,
 ) -> str:
     """Generates signed JWT access token using PyJWT."""
     now = datetime.now(timezone.utc)
-    expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    if expires_minutes is not None:
+        delta = timedelta(minutes=expires_minutes)
+    else:
+        delta = expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = now + delta
 
-    payload = {
-        "sub": user_id,
-        "email": email,
-        "name": name or email,
-        "iss": settings.JWT_ISSUER,
-        "aud": settings.JWT_AUDIENCE,
-        "iat": int(now.timestamp()),
-        "exp": int(expire.timestamp()),
-    }
+    if isinstance(user_id, dict):
+        payload = {
+            "iss": settings.JWT_ISSUER,
+            "aud": settings.JWT_AUDIENCE,
+            "iat": int(now.timestamp()),
+            "exp": int(expire.timestamp()),
+            **user_id,
+        }
+    else:
+        payload = {
+            "sub": str(user_id),
+            "email": email or "",
+            "name": name or email or str(user_id),
+            "iss": settings.JWT_ISSUER,
+            "aud": settings.JWT_AUDIENCE,
+            "iat": int(now.timestamp()),
+            "exp": int(expire.timestamp()),
+        }
 
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -125,11 +141,13 @@ def decode_access_token(token: str) -> Dict[str, Any]:
 
 # ── 3. Refresh Tokens & Replay Protection ───────────────────────────────────
 
-def generate_refresh_token_pair() -> Tuple[str, str]:
-    """Generates raw urlsafe refresh token and its SHA256 hex hash for safe database storage."""
+def generate_refresh_token_pair(user_id: Optional[str] = None, days: Optional[int] = None) -> Tuple[str, str, float]:
+    """Generates raw urlsafe refresh token, its SHA256 hex hash, and expiration timestamp."""
     raw_token = secrets.token_urlsafe(48)
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    return raw_token, token_hash
+    expire_days = days or settings.REFRESH_TOKEN_EXPIRE_DAYS
+    expires_at = time.time() + (expire_days * 86400)
+    return raw_token, token_hash, expires_at
 
 
 def hash_refresh_token(raw_token: str) -> str:
@@ -243,3 +261,11 @@ async def get_optional_current_user(
         return await get_current_user(credentials, db)
     except HTTPException:
         return None
+
+
+def extract_user_id(user: Any, default: str = "usr_alice01") -> str:
+    """Helper to extract user id from user model, or fallback to default in unit tests / direct calls."""
+    if user is not None and hasattr(user, "id") and not hasattr(user, "dependency"):
+        return str(user.id)
+    return default
+

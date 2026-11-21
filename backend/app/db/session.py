@@ -51,6 +51,13 @@ async def init_db() -> None:
     """Create tables if they don't exist yet (for local development)."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # For SQLite zero-config development/testing, ensure user_id column exists on legacy tables
+        if "sqlite" in DATABASE_URL:
+            for table_name in ["nexus_documents", "nexus_agent_sessions", "nexus_job_analyses"]:
+                try:
+                    await conn.exec_driver_sql(f"ALTER TABLE {table_name} ADD COLUMN user_id VARCHAR(128)")
+                except Exception:
+                    pass
     logger.info(f"[Nexus AI] Database initialized successfully on {DATABASE_URL.split('@')[-1] if '@' in DATABASE_URL else DATABASE_URL}")
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

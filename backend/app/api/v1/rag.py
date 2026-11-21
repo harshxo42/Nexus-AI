@@ -24,7 +24,7 @@ from backend.app.rag.chunker import TextChunker
 from backend.app.rag.embeddings import get_embedding_provider, cosine_similarity
 from backend.app.core.security import sanitize_pii, detect_prompt_injection
 from backend.app.core.llm_provider import get_llm_provider
-from backend.app.core.auth import get_current_user
+from backend.app.core.auth import get_current_user, extract_user_id
 from backend.app.db.models import UserModel
 
 logger = logging.getLogger(__name__)
@@ -150,7 +150,7 @@ async def index_webpage(
     Ingest and index a webpage into persistent PostgreSQL/pgvector memory scoped to authenticated user.
     Performs security check, PII sanitization, chunking, and embedding generation.
     """
-    user_id = current_user.id if current_user else "usr_alice01"
+    user_id = extract_user_id(current_user)
     if not req.cleanedText or not req.cleanedText.strip():
         raise HTTPException(status_code=400, detail="cleanedText cannot be empty.")
 
@@ -231,7 +231,7 @@ async def get_saved_documents(
     db: Optional[AsyncSession] = Depends(get_db),
 ):
     """List all saved documents in knowledge memory scoped to authenticated user."""
-    user_id = current_user.id if current_user else "usr_alice01"
+    user_id = extract_user_id(current_user)
     session, should_close = await _get_active_session(db)
     try:
         docs = await list_documents(db=session, limit=limit, user_id=user_id)
@@ -251,7 +251,7 @@ async def delete_saved_document(
     db: Optional[AsyncSession] = Depends(get_db),
 ):
     """Delete a saved document and its associated chunks from memory with strict ownership authorization."""
-    user_id = current_user.id if current_user else "usr_alice01"
+    user_id = extract_user_id(current_user)
     session, should_close = await _get_active_session(db)
     try:
         deleted = await delete_document(db=session, document_id=document_id, user_id=user_id)
@@ -284,7 +284,7 @@ async def search_memory(
     Search saved knowledge memory using semantic vector similarity scoped to authenticated user.
     Uses pgvector cosine distance index (<=>) in PostgreSQL.
     """
-    user_id = current_user.id if current_user else "usr_alice01"
+    user_id = extract_user_id(current_user)
     embedder = get_embedding_provider()
     query_vec = embedder.embed_query(req.query)
 
@@ -330,7 +330,7 @@ async def ask_saved_memory(
     Retrieves top relevant chunks, builds a bounded source context, and synthesizes
     an answer with citations ([Source 1], [Source 2]).
     """
-    user_id = current_user.id if current_user else "usr_alice01"
+    user_id = extract_user_id(current_user)
     # Security check: prompt injection on question
     is_threat, threat_details = detect_prompt_injection(req.question)
     if is_threat:

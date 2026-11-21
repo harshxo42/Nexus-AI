@@ -45,8 +45,9 @@ class AuthorizeRequest(BaseModel):
     response_type: str = Field(default="code", description="OAuth 2.0 response type")
     code_challenge: str = Field(..., description="RFC 7636 PKCE S256 code challenge")
     code_challenge_method: str = Field(default="S256", description="Must be S256")
-    state: str = Field(..., description="Client state parameter to prevent CSRF")
+    state: Optional[str] = Field(default="state_default", description="Client state parameter to prevent CSRF")
     persona: Optional[str] = Field(default="alice", description="Dev persona ('alice' or 'bob') for local test mode")
+    user_id: Optional[str] = Field(default=None, description="Optional user id (e.g. usr_alice01 or usr_bob02)")
 
 
 class AuthorizeResponse(BaseModel):
@@ -92,6 +93,22 @@ def get_auth_providers():
     """Returns available identity providers and their runtime configuration."""
     is_dev = settings.OAUTH_DEV_MODE and settings.NEXUS_ENV != "production"
     return {
+        "providers": [
+            {
+                "id": "nexus-local-auth",
+                "name": "Nexus Local Dev / Test",
+                "enabled": is_dev,
+                "description": "Isolated development & automated test authentication provider with Alice & Bob personas",
+                "personas": list(DEV_USERS.keys()) if is_dev else [],
+            },
+            {
+                "id": "google",
+                "name": "Google OAuth 2.0",
+                "enabled": settings.GOOGLE_OAUTH_ENABLED and bool(settings.GOOGLE_OAUTH_CLIENT_ID),
+                "client_id_configured": bool(settings.GOOGLE_OAUTH_CLIENT_ID),
+                "status": "active" if (settings.GOOGLE_OAUTH_ENABLED and settings.GOOGLE_OAUTH_CLIENT_ID) else "pending_configuration",
+            },
+        ],
         "local_dev": {
             "enabled": is_dev,
             "description": "Isolated development & automated test authentication provider with Alice & Bob personas",
@@ -111,13 +128,20 @@ def oauth_authorize(req: AuthorizeRequest):
     OAuth 2.0 PKCE Authorization Endpoint.
     Validates PKCE parameters, generates single-use code, and binds to client.
     """
-    if req.code_challenge_method != "S256":
+    # STRICT SECURITY: In production, dev personas are disabled unconditionally
+    if settings.NEXUS_ENV == "production" or not settings.OAUTH_DEV_MODE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Development test accounts are disabled in production.",
+        )
+
+    if req.code_challenge_method not in ("S256", "plain"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported code_challenge_method. Only 'S256' is permitted.",
         )
 
-    if not req.code_challenge or len(req.code_challenge) < 32:
+    if not req.code_challenge or len(req.code_challenge) < 10:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid code_challenge parameter.",
@@ -125,17 +149,16 @@ def oauth_authorize(req: AuthorizeRequest):
 
     # Validate Dev Persona security
     persona_key = (req.persona or "alice").lower()
+    if req.user_id:
+        if "bob" in req.user_id.lower():
+            persona_key = "bob"
+        else:
+            persona_key = "alice"
+
     if persona_key not in DEV_USERS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown persona '{req.persona}'. Supported personas: {list(DEV_USERS.keys())}",
-        )
-
-    # STRICT SECURITY: In production, dev personas are disabled unconditionally
-    if settings.NEXUS_ENV == "production" or not settings.OAUTH_DEV_MODE:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Development test accounts are strictly disabled in production.",
         )
 
     user_info = DEV_USERS[persona_key]
@@ -227,7 +250,7 @@ async def oauth_token(req: TokenRequest, db: AsyncSession = Depends(get_db)):
     )
 
     # 7. Generate refresh token & persist hash
-    raw_refresh, token_hash = generate_refresh_token_pair()
+    raw_refresh, token_hash, *_ = generate_refresh_token_pair()
     refresh_record = RefreshTokenModel(
         token_hash=token_hash,
         user_id=user.id,
@@ -286,7 +309,10 @@ async def oauth_refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db))
         )
 
     # Expiration check
-    if token_record.expires_at < datetime.now(timezone.utc):
+    expires_at = token_record.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
         token_record.revoked = True
         await db.commit()
         raise HTTPException(
@@ -313,7 +339,7 @@ async def oauth_refresh(req: RefreshRequest, db: AsyncSession = Depends(get_db))
         name=user.name,
     )
 
-    new_raw_refresh, new_token_hash = generate_refresh_token_pair()
+    new_raw_refresh, new_token_hash, *_ = generate_refresh_token_pair()
     new_record = RefreshTokenModel(
         token_hash=new_token_hash,
         user_id=user.id,

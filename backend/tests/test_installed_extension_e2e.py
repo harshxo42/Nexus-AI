@@ -141,3 +141,56 @@ def test_installed_extension_live_dom_execution_and_cancellation():
             assert "Order Submitted Successfully" not in page.inner_text("#result-status")
 
             context.close()
+
+
+def test_installed_extension_auth_ui_modal_and_personas():
+    """Verify that the installed extension sidepanel renders the OAuth 2.0 PKCE Sign In button and Login Modal."""
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            # Open fixture page
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+            time.sleep(1.5)
+
+            workers = context.service_workers
+            assert len(workers) >= 1
+            ext_id = workers[0].url.split("/")[2]
+
+            # Open sidepanel
+            sidepanel = context.new_page()
+            sidepanel.goto(f"chrome-extension://{ext_id}/index.html")
+            time.sleep(1.0)
+
+            # 1. Verify "Sign In" button in Header
+            sign_in_btn = sidepanel.locator("button:has-text('Sign In')")
+            assert sign_in_btn.count() >= 1, "Sign In button not found in Header"
+            sign_in_btn.first.click()
+            time.sleep(0.5)
+
+            # 2. Verify Login Modal opens with PKCE and test personas
+            modal_text = sidepanel.inner_text("body")
+            assert "Nexus Authentication" in modal_text
+            assert "PKCE S256" in modal_text
+            assert "Alice Chen" in modal_text
+            assert "Bob Researcher" in modal_text
+            assert "usr_alice01" in modal_text
+            assert "usr_bob02" in modal_text
+
+            # 3. Dismiss modal
+            cancel_btn = sidepanel.locator("button:has-text('Cancel')")
+            if cancel_btn.count() > 0:
+                cancel_btn.first.click()
+                time.sleep(0.3)
+
+            context.close()
+

@@ -7,6 +7,7 @@ import { RagMemoryTab } from './components/RagMemoryTab';
 import { JobCopilotTab } from './components/JobCopilotTab';
 import { TabManagerTab } from './components/TabManagerTab';
 import { ApprovalModal } from './components/ApprovalModal';
+import { LoginModal } from './components/LoginModal';
 import { useNexusStore } from './store/useNexusStore';
 import { MessageSquare, Bot, Database, Briefcase, Layers } from 'lucide-react';
 import { BrowserActionIntent, InteractiveElement } from '../types/messages';
@@ -29,7 +30,44 @@ export const App: React.FC = () => {
     updateExecutionStep,
     setIsAgentRunning,
     setBackendConnected,
+    setAuth,
+    setTokens,
+    logout,
   } = useNexusStore();
+
+  // Authenticated fetch wrapper with token injection and automatic refresh
+  const authFetch = async (url: string, options: RequestInit = {}): Promise<Response> => {
+    const headers = new Headers(options.headers || {});
+    const currentToken = useNexusStore.getState().accessToken;
+    if (currentToken) {
+      headers.set('Authorization', `Bearer ${currentToken}`);
+    }
+    let res = await fetch(url, { ...options, headers });
+    if (res.status === 401 && useNexusStore.getState().refreshToken) {
+      try {
+        const refreshRes = await fetch('http://localhost:8000/api/v1/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            grant_type: 'refresh_token',
+            refresh_token: useNexusStore.getState().refreshToken,
+            client_id: 'nexus-extension',
+          }),
+        });
+        if (refreshRes.ok) {
+          const data = await refreshRes.json();
+          setTokens(data.access_token, data.refresh_token);
+          headers.set('Authorization', `Bearer ${data.access_token}`);
+          res = await fetch(url, { ...options, headers });
+        } else {
+          logout();
+        }
+      } catch {
+        logout();
+      }
+    }
+    return res;
+  };
 
   // Load Page Context from Content Script
   const fetchPageContext = () => {
@@ -83,6 +121,30 @@ export const App: React.FC = () => {
   // Check Backend Connection Health
   useEffect(() => {
     fetchPageContext();
+
+    // Restore authentication state from persistent storage
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        chrome.storage.local.get(['nexus_auth'], (result) => {
+          if (result && result.nexus_auth) {
+            const { user, accessToken: storedAccess, refreshToken: storedRefresh } = result.nexus_auth;
+            if (user && storedAccess) {
+              setAuth(user, storedAccess, storedRefresh);
+            }
+          }
+        });
+      } else if (typeof localStorage !== 'undefined') {
+        const saved = localStorage.getItem('nexus_auth');
+        if (saved) {
+          const { user, accessToken: storedAccess, refreshToken: storedRefresh } = JSON.parse(saved);
+          if (user && storedAccess) {
+            setAuth(user, storedAccess, storedRefresh);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[Nexus AI] Could not restore auth from storage:', e);
+    }
 
     // Check backend health
     fetch('http://localhost:8000/health')
@@ -268,7 +330,7 @@ export const App: React.FC = () => {
 
     // Report verification to backend
     try {
-      await fetch('http://localhost:8000/api/v1/agent/verify', {
+      await authFetch('http://localhost:8000/api/v1/agent/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -304,7 +366,7 @@ export const App: React.FC = () => {
 
     // 1. Initialize session on backend
     try {
-      const sessRes = await fetch('http://localhost:8000/api/v1/agent/session', {
+      const sessRes = await authFetch('http://localhost:8000/api/v1/agent/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -353,7 +415,7 @@ export const App: React.FC = () => {
     });
 
     try {
-      const stepRes = await fetch('http://localhost:8000/api/v1/agent/step', {
+      const stepRes = await authFetch('http://localhost:8000/api/v1/agent/step', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -445,7 +507,7 @@ export const App: React.FC = () => {
 
     if (currentSessionId) {
       try {
-        await fetch('http://localhost:8000/api/v1/agent/approval', {
+        await authFetch('http://localhost:8000/api/v1/agent/approval', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -470,7 +532,7 @@ export const App: React.FC = () => {
 
     if (currentSessionId && action) {
       try {
-        await fetch('http://localhost:8000/api/v1/agent/approval', {
+        await authFetch('http://localhost:8000/api/v1/agent/approval', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -488,7 +550,7 @@ export const App: React.FC = () => {
   const handleCancelAgentWorkflow = async () => {
     if (currentSessionId) {
       try {
-        await fetch('http://localhost:8000/api/v1/agent/cancel', {
+        await authFetch('http://localhost:8000/api/v1/agent/cancel', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sessionId: currentSessionId }),
@@ -620,6 +682,9 @@ export const App: React.FC = () => {
           onReject={handleRejectAction}
         />
       )}
+
+      {/* OAuth 2.0 PKCE Login Modal */}
+      <LoginModal />
     </div>
   );
 };

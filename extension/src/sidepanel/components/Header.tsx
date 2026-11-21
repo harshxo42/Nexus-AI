@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, RefreshCw, Sun, Moon } from 'lucide-react';
+import { Bot, RefreshCw, Sun, Moon, LogIn, LogOut } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
 
 interface HeaderProps {
@@ -7,14 +7,23 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onRefreshContext }) => {
-  const { theme, setTheme, backendConnected, isLoadingContext } = useNexusStore();
+  const {
+    theme,
+    setTheme,
+    backendConnected,
+    isLoadingContext,
+    user,
+    isAuthenticated,
+    setIsLoginModalOpen,
+    logout,
+  } = useNexusStore();
 
   const toggleTheme = () => {
     setTheme(theme === 'dark' ? 'light' : 'dark');
   };
 
   return (
-    <header className="px-4 py-3 border-b border-gray-200 dark:border-nexus-darkBorder bg-white dark:bg-nexus-darkCard flex items-center justify-between sticky top-0 z-20">
+    <header className="px-3 py-2.5 border-b border-gray-200 dark:border-nexus-darkBorder bg-white dark:bg-nexus-darkCard flex items-center justify-between sticky top-0 z-20">
       <div className="flex items-center space-x-2.5">
         <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
           <Bot size={18} />
@@ -38,6 +47,31 @@ export const Header: React.FC<HeaderProps> = ({ onRefreshContext }) => {
       </div>
 
       <div className="flex items-center space-x-1.5">
+        {/* User Auth Chip or Sign In Button */}
+        {isAuthenticated && user ? (
+          <div className="flex items-center space-x-1 pl-1.5 pr-1 py-1 rounded-full bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900/40 text-blue-700 dark:text-blue-300 text-xs">
+            <span className="font-medium text-[11px] max-w-[80px] truncate" title={`${user.name} (${user.id})`}>
+              {user.name.split(' ')[0]}
+            </span>
+            <button
+              onClick={logout}
+              title={`Sign out (${user.email})`}
+              className="p-1 hover:bg-blue-200/50 dark:hover:bg-blue-900/50 rounded-full text-blue-600 dark:text-blue-300 transition-colors"
+            >
+              <LogOut size={12} />
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => setIsLoginModalOpen(true)}
+            title="Sign in with PKCE"
+            className="flex items-center space-x-1 px-2 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors"
+          >
+            <LogIn size={12} />
+            <span>Sign In</span>
+          </button>
+        )}
+
         <button
           onClick={onRefreshContext}
           disabled={isLoadingContext}

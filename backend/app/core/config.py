@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_CLIENT_ID: Optional[str] = None
     GOOGLE_OAUTH_CLIENT_SECRET: Optional[str] = None
     GOOGLE_OAUTH_ENABLED: bool = False  # Keep explicitly disabled until live Google credentials verified
+    TEST_FORCE_RATE_LIMIT: bool = False
     
     model_config = SettingsConfigDict(
         env_file=".env",

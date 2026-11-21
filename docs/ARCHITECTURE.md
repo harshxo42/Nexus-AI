@@ -5,10 +5,21 @@
 2. [Component Diagram](#component-diagram)
 3. [Chrome Extension Architecture](#chrome-extension-architecture)
 4. [Backend Architecture](#backend-architecture)
-5. [Data Flows](#data-flows)
-6. [Security Architecture](#security-architecture)
-7. [Technology Choices](#technology-choices)
-8. [Architectural Decision Records (ADRs)](#architectural-decision-records)
+5. [Authentication & Multi-User Isolation (Milestone 8)](#authentication--multi-user-isolation)
+6. [Data Flows](#data-flows)
+7. [Security Architecture](#security-architecture)
+8. [Technology Choices](#technology-choices)
+9. [Architectural Decision Records (ADRs)](#architectural-decision-records)
+
+---
+
+## Authentication & Multi-User Isolation
+
+Nexus AI implements strict multi-user tenancy and zero-secret client authentication:
+- **Client Protocol:** RFC 7636 OAuth 2.0 PKCE S256 using the browser Web Crypto API.
+- **Token Security:** PyJWT access tokens (60 min) + rotating SHA-256 hashed refresh tokens (30 days). Replay attacks immediately revoke all user sessions.
+- **Durable Checkpoints:** Checkpoints persisted to `SqliteSaver` / `PostgresSaver` keyed by `{user_id}:{session_id}` for backend crash and restart survival.
+- **Tenant Isolation:** Foreign key user bindings on all knowledge and session tables preventing cross-user data exposure or action hijacking.
 
 ---
 

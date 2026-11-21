@@ -21,7 +21,7 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | Backend Framework | FastAPI, Python 3.12+ | ✅ Implemented & Verified |
 | Data Validation | Pydantic v2 | ✅ Implemented & Verified |
 | ORM / DB Layer | SQLAlchemy 2.0 (async + sync models) + Alembic migrations | ✅ Implemented & Verified |
-| AI Orchestration | LangGraph v1.2.22 StateGraph + MemorySaver durable checkpointing | ✅ Real 7-phase pipeline — Implemented & Verified |
+| AI Orchestration | LangGraph v1.2.22 StateGraph + SqliteSaver/PostgresSaver durable checkpointing | ✅ Real 7-phase pipeline & restart recovery — Implemented & Verified |
 | LLM Provider Abstraction | mock / gemini / openai / jev adapters | ✅ Implemented & Verified |
 | Real Gemini Integration | Google GenAI / Gemini 3.5 Flash Lite + SSE Streaming | ✅ Implemented & Verified (is_mock=False) |
 | Gemini Decision Engine | GeminiDecisionAdapter with HITL enforcement | ✅ Implemented & Verified |
@@ -33,13 +33,15 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Containers Running & Healthy |
 | Database | PostgreSQL 16 + pgvector (0.8.7), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
 | Cache | Redis 7 (alpine) | ✅ Live Ping (PONG) Verified |
-| Test Suite | pytest — 106 tests total: **94 passed, 12 skipped** offline / **105 passed, 1 skipped** live | ✅ Implemented & Verified |
-| Playwright E2E | Real Chromium browser tests (installed MV3 bundle + content script) | ✅ 6/6 Passed (real DOM actions & MV3 service worker) |
+| Test Suite | pytest — 128 tests total: **116 passed, 12 skipped** offline | ✅ Implemented & Verified |
+| Playwright E2E | Real Chromium browser tests (installed MV3 bundle + content script) | ✅ 7/7 Passed (real DOM actions, auth UI, & MV3 service worker) |
 | CI/CD | GitHub Actions | ✅ Implemented & Verified |
 | Real LLM API Calls | Gemini (verified live); OpenAI (wired, needs key) | ✅ Gemini Live Verified |
 | pgvector Semantic Search | Real 768-dim embeddings + pgvector HNSW cosine index | ✅ Implemented & Verified |
 | Source-Grounded RAG Q&A | Grounded synthesis with [Source X] citations & injection defense | ✅ Implemented & Verified |
-| OAuth 2.0 / PKCE | Authentication | ⬜ Planned |
+| OAuth 2.0 / PKCE | RFC 7636 PKCE S256, PyJWT, token rotation & replay defense | ✅ Implemented & Verified |
+| Multi-User Isolation | User-bound foreign keys, anti-IDOR checks, user-scoped threads | ✅ Implemented & Verified |
+| Cloud Deployment | Railway / Render | ⬜ Planned |
 | Cloud Deployment | Railway / Render | ⬜ Planned |
 | Chrome Web Store | Extension submission | ⬜ Planned |
 

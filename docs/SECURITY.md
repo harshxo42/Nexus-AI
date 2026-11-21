@@ -6,13 +6,34 @@
 ## Table of Contents
 1. [Zero-RCE Policy](#zero-rce-policy)
 2. [7-Step Agent Pipeline](#7-step-agent-pipeline)
-3. [Browser Action Whitelist](#browser-action-whitelist)
-4. [Sensitive Field Exclusion](#sensitive-field-exclusion)
-5. [Prompt Injection Detection](#prompt-injection-detection)
-6. [PII Redaction](#pii-redaction)
-7. [URI Scheme Validation](#uri-scheme-validation)
-8. [MV3 State Persistence Strategy](#mv3-state-persistence-strategy)
-9. [Known Limitations](#known-limitations)
+3. [Authentication & PKCE S256](#authentication--pkce-s256)
+4. [Multi-User Data Isolation & IDOR Defense](#multi-user-data-isolation--idor-defense)
+5. [Browser Action Whitelist](#browser-action-whitelist)
+6. [Sensitive Field Exclusion](#sensitive-field-exclusion)
+7. [Prompt Injection Detection](#prompt-injection-detection)
+8. [PII Redaction](#pii-redaction)
+9. [URI Scheme Validation](#uri-scheme-validation)
+10. [MV3 State Persistence & Durable Checkpointing](#mv3-state-persistence--durable-checkpointing)
+11. [Rate Limiting & Abuse Prevention](#rate-limiting--abuse-prevention)
+12. [Known Limitations](#known-limitations)
+
+---
+
+## Authentication & PKCE S256
+
+- **RFC 7636 PKCE S256:** Chrome extensions are public clients incapable of safely storing client secrets. Nexus AI uses PKCE with SHA-256 challenges (`code_challenge = base64url(sha256(code_verifier))`) generated via the browser Web Crypto API (`window.crypto.subtle`).
+- **Single-Use Authorization Codes:** Generated codes expire after 5 minutes and are atomically popped from storage upon exchange, preventing authorization code reuse attacks.
+- **PyJWT Tokens:** Signed using HMAC-SHA256 (`HS256`) with strict verification of issuer (`nexus-auth-service`), audience (`nexus-browser-extension`), expiration, and signature.
+- **Refresh Token Rotation & Replay Attack Defense:** Refresh tokens are stored as cryptographic SHA-256 hashes in PostgreSQL/SQLite. Upon each refresh, the old token is invalidated and a fresh pair is issued. If an already-revoked refresh token is ever presented, Nexus AI detects a token compromise/replay attack and revokes all active sessions for that user.
+- **Fail-Closed Security:** Development personas (`Alice` & `Bob`) are strictly disabled in production (`NEXUS_ENV="production"`).
+
+---
+
+## Multi-User Data Isolation & IDOR Defense
+
+- **User Scoping:** All persistent entities (`nexus_documents`, `nexus_chunks`, `nexus_agent_sessions`, `nexus_job_analyses`) have foreign key bindings to `UserModel.id`.
+- **Anti-IDOR:** All delete, read, step, and vector search operations enforce ownership filtering in SQL (`WHERE user_id = :user_id`). Users cannot access, modify, delete, or inspect another user's documents, search results, or active sessions.
+- **User-Bound LangGraph Threads:** Checkpoint threads are keyed as `{user_id}:{session_id}`, preventing cross-user checkpoint retrieval or state tampering.
 
 ---
 

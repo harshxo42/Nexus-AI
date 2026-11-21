@@ -1,13 +1,13 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 19, 2026 — Milestone 7 Complete
+**Last Updated:** November 22, 2026 — Milestone 8 Complete
 
 ---
 
 ## 1. Project Overview
 
 - **Project Name:** Nexus AI — Agentic Browser Copilot
-- **Architecture:** Chrome Extension (Manifest V3) + FastAPI + LangGraph (v1.2.22) + PostgreSQL/pgvector + Redis
+- **Architecture:** Chrome Extension (Manifest V3) + FastAPI + LangGraph (v1.2.22) + PostgreSQL/pgvector + Redis + PKCE OAuth 2.0 Auth
 - **Core Engineering Principle:** Observe → Plan → Decide → Validate → Approve → Execute → Verify
 - **Honesty Policy:** This document distinguishes **Implemented & Verified** (working, tested) from **Mock Implementation** (scaffolded but uses deterministic mocks), **In Progress**, and **Planned**.
 
@@ -17,16 +17,46 @@
 
 | Phase | Milestone Name | Status | Test Coverage | Key Artifacts |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase A** | Browser Foundation (MV3, React, TS, IPC) | ✅ Implemented & Verified | Manual build + 3 E2E | Manifest V3, Sidepanel, BG Worker, Content Script, Vite `dist/` |
+| **Phase A** | Browser Foundation (MV3, React, TS, IPC) | ✅ Implemented & Verified | Manual build + 4 E2E | Manifest V3, Sidepanel, BG Worker, Content Script, Vite `dist/` |
 | **Phase B** | Contextual AI & Streaming Backend | ✅ Implemented & Verified | 13/13 Gemini + 11 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, Gemini 3.5 Flash Lite, SSE streaming |
-| **Phase C** | Agentic Automation & LangGraph (Milestones 6 & 7) | ✅ Implemented & Verified | 18 agent tests + 6 Playwright E2E | Genuine LangGraph 1.2.22 StateGraph, MemorySaver checkpointing, HITL interrupt/resume, Installed MV3 E2E |
+| **Phase C** | Agentic Automation & LangGraph (Milestones 6 & 7) | ✅ Implemented & Verified | 18 agent tests + 7 Playwright E2E | Genuine LangGraph 1.2.22 StateGraph, Durable Checkpointing, HITL interrupt/resume, Installed MV3 E2E |
 | **Phase D** | RAG Knowledge Memory & pgvector (Milestone 5) | ✅ Implemented & Verified | 13/13 RAG + 11 API tests passing | Gemini gemini-embedding-001 (768-dim), pgvector HNSW cosine index, URL deduplication, grounded Q&A with citations |
 | **Phase E** | Job Copilot (JD & Resume ATS Matcher) | ✅ Implemented & Verified | 2/2 job tests passing | ATS keyword matcher, skill-gap analysis, DB analysis model |
 | **Phase F** | Tab Productivity & Session Workspaces | 🟡 Mock Implementation | 1/1 tab tests passing | Domain clustering (mock), Tab Manager UI |
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
+| **Phase I** | Production Auth, Multi-User Isolation & Durable State (Milestone 8) | ✅ Implemented & Verified | 22/22 auth, isolation, checkpoint & limiter tests passing | RFC 7636 PKCE S256, PyJWT, SqliteSaver/PostgresSaver durable checkpoints, restart recovery, user-scoped DB isolation |
 
-**Overall: 105 passed, 1 skipped backend tests (106 total).** 0 failures. Extension build: 0 TypeScript errors. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 6/6 real Chromium browser tests (3 content script pipeline + 3 installed MV3 extension bundle with background service worker and React sidepanel). Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`.
+**Overall: 116 passed, 12 skipped backend tests (128 total).** 0 failures. Extension build: 0 TypeScript errors. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 7/7 real Chromium browser tests (3 content script pipeline + 4 installed MV3 extension bundle with background service worker, React sidepanel, and OAuth PKCE login modal). Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`.
+
+---
+
+## 2b. Milestone 8 — Production Authentication, Multi-User Isolation & Durable State (November 22, 2026)
+
+### 2b.1 RFC 7636 PKCE S256 & Maintained PyJWT Authentication
+- Implemented OAuth 2.0 PKCE (RFC 7636) with SHA-256 challenges (`BASE64URL-ENCODE(SHA256(code_verifier))`).
+- Single-use, short-lived (5-minute) authorization codes bounded to client and redirect URI.
+- Maintained `PyJWT (2.15.1)` with issuer (`nexus-auth-service`), audience (`nexus-browser-extension`), expiration, and signature enforcement.
+- Refresh token pair generation, SHA-256 database hashing, automatic rotation, and token replay attack detection (reusing revoked tokens revokes all sessions).
+- Isolated local development/test personas (`Alice Chen - usr_alice01`, `Bob Researcher - usr_bob02`) strictly blocked in production (`NEXUS_ENV="production"`).
+
+### 2b.2 Multi-User Database & LangGraph Isolation
+- Multi-user foreign keys on documents, chunks, agent sessions, and job analyses.
+- Strict ownership authorization across all endpoints:
+  - Document listing, ingestion, deletion (IDOR prevention), and vector similarity search.
+  - Agent sessions, steps, approvals, and action verification.
+- User-bound LangGraph thread IDs: `{user_id}:{session_id}` preventing cross-user checkpoint access.
+
+### 2b.3 Durable LangGraph Checkpointing & Backend Restart Recovery
+- Integrated official `langgraph-checkpoint-sqlite (3.1.3)` with `SqliteSaver` and `langgraph-checkpoint-postgres (3.2.1)` with `PostgresSaver`.
+- Reconstructed `active_sessions` from durable graph checkpoints upon server restarts.
+- Resumes interrupted approval gates (`Command(resume=...)`) seamlessly across complete backend restarts without lost state or re-planning.
+
+### 2b.4 Installed MV3 Chrome Extension Authentication UI
+- Built PKCE S256 client in React Sidepanel using Web Crypto API (`window.crypto.subtle`).
+- Login modal with persona selection, profile chip with initials/avatar in Header, and secure logout.
+- Token storage in `chrome.storage.local` with automatic Bearer token injection and transparent 401 refresh rotation.
+- Playwright Chromium E2E verification of the installed MV3 extension authentication UI and modal.
 
 ---
 

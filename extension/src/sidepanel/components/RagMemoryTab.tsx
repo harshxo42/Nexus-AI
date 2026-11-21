@@ -57,7 +57,15 @@ interface RAGAnswer {
 }
 
 export const RagMemoryTab: React.FC = () => {
-  const { pageContext } = useNexusStore();
+  const { pageContext, accessToken } = useNexusStore();
+
+  const getHeaders = (extra: Record<string, string> = {}) => {
+    const headers: Record<string, string> = { ...extra };
+    if (accessToken) {
+      headers['Authorization'] = `Bearer ${accessToken}`;
+    }
+    return headers;
+  };
 
   // Documents list
   const [documents, setDocuments] = useState<SavedDocument[]>([]);
@@ -84,16 +92,18 @@ export const RagMemoryTab: React.FC = () => {
   const [ragAnswer, setRagAnswer] = useState<RAGAnswer | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
 
-  // Fetch documents on mount
+  // Fetch documents on mount or auth change
   useEffect(() => {
     fetchDocuments();
-  }, []);
+  }, [accessToken]);
 
   const fetchDocuments = async () => {
     setIsLoadingDocs(true);
     setDocsError(null);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/rag/documents?limit=50`);
+      const res = await fetch(`${BACKEND_URL}/api/v1/rag/documents?limit=50`, {
+        headers: getHeaders(),
+      });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       }
@@ -115,7 +125,7 @@ export const RagMemoryTab: React.FC = () => {
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/rag/index`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           title: pageContext.title,
           url: pageContext.url,
@@ -145,6 +155,7 @@ export const RagMemoryTab: React.FC = () => {
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/rag/documents/${id}`, {
         method: 'DELETE',
+        headers: getHeaders(),
       });
       if (res.ok) {
         setDocuments(documents.filter((d) => d.id !== id));
@@ -163,7 +174,7 @@ export const RagMemoryTab: React.FC = () => {
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/rag/search`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           query: searchQuery.trim(),
           limit: 5,
@@ -194,7 +205,7 @@ export const RagMemoryTab: React.FC = () => {
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/rag/ask`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           question: askQuestion.trim(),
           top_k: 4,

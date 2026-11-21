@@ -7,12 +7,19 @@
 >
 > The OpenAPI spec can be downloaded from `http://localhost:8000/openapi.json`.
 
-All endpoints are prefixed with `/api/v1/` except the health check. All request and response bodies are **JSON**. The API does not require authentication in local development.
+All endpoints are prefixed with `/api/v1/` except the health check. All request and response bodies are **JSON**. Protected endpoints require a Bearer token (`Authorization: Bearer <token>`). An isolated local test provider (`nexus-local-auth`) is enabled in development/test mode.
 
 ---
 
 ## Table of Contents
 - [Health](#health)
+- [Authentication & OAuth 2.0 PKCE](#authentication--oauth-20-pkce)
+  - [GET /api/v1/auth/providers](#get-apiv1authproviders)
+  - [POST /api/v1/auth/authorize](#post-apiv1authauthorize)
+  - [POST /api/v1/auth/token](#post-apiv1authtoken)
+  - [POST /api/v1/auth/refresh](#post-apiv1authrefresh)
+  - [GET /api/v1/auth/me](#get-apiv1authme)
+  - [POST /api/v1/auth/logout](#post-apiv1authlogout)
 - [Context / AI](#context--ai)
   - [POST /api/v1/context/summary](#post-apiv1contextsummary)
   - [POST /api/v1/context/explain](#post-apiv1contextexplain)

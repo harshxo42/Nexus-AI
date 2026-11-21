@@ -65,6 +65,17 @@ interface NexusState {
   // Backend Health
   backendConnected: boolean;
   setBackendConnected: (connected: boolean) => void;
+
+  // Authentication
+  user: UserProfile | null;
+  accessToken: string | null;
+  refreshToken: string | null;
+  isAuthenticated: boolean;
+  isLoginModalOpen: boolean;
+  setAuth: (user: UserProfile, accessToken: string, refreshToken: string) => void;
+  setTokens: (accessToken: string, refreshToken: string) => void;
+  logout: () => void;
+  setIsLoginModalOpen: (isOpen: boolean) => void;
 }
 
 export const useNexusStore = create<NexusState>((set) => ({
@@ -158,4 +169,55 @@ export const useNexusStore = create<NexusState>((set) => ({
 
   backendConnected: false,
   setBackendConnected: (backendConnected) => set({ backendConnected }),
+
+  // Authentication initial state
+  user: null,
+  accessToken: null,
+  refreshToken: null,
+  isAuthenticated: false,
+  isLoginModalOpen: false,
+
+  setAuth: (user, accessToken, refreshToken) => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        chrome.storage.local.set({ nexus_auth: { user, accessToken, refreshToken } });
+      } else if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('nexus_auth', JSON.stringify({ user, accessToken, refreshToken }));
+      }
+    } catch (e) {
+      console.warn('[Nexus AI] Failed to save auth tokens to storage:', e);
+    }
+    set({ user, accessToken, refreshToken, isAuthenticated: true, isLoginModalOpen: false });
+  },
+
+  setTokens: (accessToken, refreshToken) => {
+    set((state) => {
+      const updated = { ...state, accessToken, refreshToken, isAuthenticated: true };
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+          chrome.storage.local.set({ nexus_auth: { user: state.user, accessToken, refreshToken } });
+        } else if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('nexus_auth', JSON.stringify({ user: state.user, accessToken, refreshToken }));
+        }
+      } catch (e) {
+        console.warn('[Nexus AI] Failed to update auth tokens:', e);
+      }
+      return updated;
+    });
+  },
+
+  logout: () => {
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        chrome.storage.local.remove(['nexus_auth']);
+      } else if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('nexus_auth');
+      }
+    } catch (e) {
+      console.warn('[Nexus AI] Failed to clear auth from storage:', e);
+    }
+    set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false });
+  },
+
+  setIsLoginModalOpen: (isLoginModalOpen) => set({ isLoginModalOpen }),
 }));

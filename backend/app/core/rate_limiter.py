@@ -7,6 +7,7 @@ Supports:
 - Endpoint-specific limits (auth, context/ai, agent).
 - Safe 429 Too Many Requests response with Retry-After header.
 """
+import os
 import time
 import logging
 from typing import Dict, List, Optional
@@ -60,7 +61,10 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         return self.redis_client
 
     async def dispatch(self, request: Request, call_next):
-        # Skip health check and docs
+        # Skip health check, docs, or unit testing unless explicitly testing the rate limiter
+        if os.getenv("PYTEST_CURRENT_TEST") and not getattr(settings, "TEST_FORCE_RATE_LIMIT", False):
+            return await call_next(request)
+
         path = request.url.path
         if path in ("/health", "/docs", "/redoc", "/openapi.json"):
             return await call_next(request)

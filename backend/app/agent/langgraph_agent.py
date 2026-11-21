@@ -244,6 +244,37 @@ class NexusAgentOrchestrator:
         Enforces user ownership against cross-user tampering.
         """
         session_state = self.active_sessions.get(session_id)
+        effective_user_id = session_state.userId if session_state and session_state.userId else user_id
+        thread_id = self._get_thread_id(session_id, effective_user_id)
+        cfg = {"configurable": {"thread_id": thread_id}}
+
+        # If session not in memory (e.g. after process restart), restore from durable checkpoint
+        if not session_state:
+            snapshot = self.graph.get_state(cfg)
+            if snapshot and snapshot.values:
+                vals = snapshot.values
+                owner_id = vals.get("userId", user_id)
+                if user_id != "anonymous" and owner_id and owner_id not in ("anonymous", "legacy") and owner_id != user_id:
+                    return {
+                        "sessionId": session_id,
+                        "actionId": action_id,
+                        "approved": False,
+                        "status": "FORBIDDEN",
+                        "resumed": False,
+                        "error": f"Access denied: Session '{session_id}' belongs to user '{owner_id}'",
+                    }
+                session_state = AgentState(
+                    sessionId=session_id,
+                    userId=owner_id,
+                    goal=vals.get("goal", ""),
+                    url=vals.get("url", ""),
+                    title=vals.get("title", ""),
+                    status=vals.get("status", "WAITING_APPROVAL"),
+                    currentStep=vals.get("currentStep", 1),
+                    stepHistory=vals.get("stepHistory", []),
+                )
+                self.active_sessions[session_id] = session_state
+
         if session_state and session_state.userId and session_state.userId not in ("anonymous", "legacy"):
             if user_id != "anonymous" and session_state.userId != user_id:
                 return {
@@ -254,10 +285,6 @@ class NexusAgentOrchestrator:
                     "resumed": False,
                     "error": f"Access denied: Session '{session_id}' belongs to user '{session_state.userId}'",
                 }
-
-        effective_user_id = session_state.userId if session_state and session_state.userId else user_id
-        thread_id = self._get_thread_id(session_id, effective_user_id)
-        cfg = {"configurable": {"thread_id": thread_id}}
 
         try:
             resumed = self.graph.invoke(
@@ -353,7 +380,27 @@ class NexusAgentOrchestrator:
         """Returns details and history of an active agent session with ownership validation."""
         state = self.active_sessions.get(session_id)
         if not state:
-            return None
+            thread_id = self._get_thread_id(session_id, user_id)
+            snapshot = self.graph.get_state({"configurable": {"thread_id": thread_id}})
+            if snapshot and snapshot.values:
+                vals = snapshot.values
+                owner_id = vals.get("userId", user_id)
+                if user_id != "anonymous" and owner_id and owner_id not in ("anonymous", "legacy") and owner_id != user_id:
+                    return None
+                state = AgentState(
+                    sessionId=session_id,
+                    userId=owner_id,
+                    goal=vals.get("goal", ""),
+                    url=vals.get("url", ""),
+                    title=vals.get("title", ""),
+                    status=vals.get("status", "INITIALIZED"),
+                    currentStep=vals.get("currentStep", 1),
+                    stepHistory=vals.get("stepHistory", []),
+                )
+                self.active_sessions[session_id] = state
+            else:
+                return None
+
         if state.userId and state.userId not in ("anonymous", "legacy"):
             if user_id != "anonymous" and state.userId != user_id:
                 return None  # Prevent IDOR: hide existence or deny cross-user access
@@ -379,7 +426,10 @@ class NexusAgentOrchestrator:
         thread_id = self._get_thread_id(session_id, effective_user_id)
         cfg = {"configurable": {"thread_id": thread_id}}
         snapshot = self.graph.get_state(cfg)
-        if snapshot:
+        if snapshot and snapshot.values:
+            owner_id = snapshot.values.get("userId")
+            if user_id != "anonymous" and owner_id and owner_id not in ("anonymous", "legacy") and owner_id != user_id:
+                return None
             return {
                 "values": snapshot.values,
                 "next": snapshot.next,

@@ -1,9 +1,9 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-94%20passed%20%7C%2012%20skipped%20(offline)%20%2F%20105%20passed%20(live)-brightgreen)
+![Tests](https://img.shields.io/badge/tests-116%20passed%20%7C%2012%20skipped%20(offline)-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
-![Playwright](https://img.shields.io/badge/Playwright-6%2F6%20Chromium%20E2E-orange)
+![Playwright](https://img.shields.io/badge/Playwright-7%2F7%20Chromium%20E2E-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/YOUR_USERNAME/nexus-ai/actions/workflows/ci.yml/badge.svg)
 
@@ -14,8 +14,9 @@ Nexus AI is a portfolio Chrome Extension + FastAPI backend that turns your brows
 ## Features
 
 - **Contextual AI** — Summarize, explain, and Q&A on any webpage; mock provider included, real Gemini/OpenAI providers activate via API key
-- **Agentic Browser Automation** — Genuine LangGraph (v1.2.22) StateGraph orchestration with MemorySaver durable checkpointing and mandatory human approval gates (`langgraph.types.interrupt` & `Command(resume=...)`) before any consequential action
-- **RAG Knowledge Memory** — Index and semantically search saved webpages via PostgreSQL pgvector & Gemini 768-dim embeddings with source citations
+- **Authentication & Multi-User Isolation** — RFC 7636 PKCE S256 OAuth 2.0 authorization code flow, PyJWT tokens, refresh token rotation, replay attack prevention, and strict user-scoped database isolation
+- **Agentic Browser Automation** — Genuine LangGraph (v1.2.22) StateGraph orchestration with durable SQLite/Postgres checkpointers, process restart recovery, and mandatory human approval gates (`langgraph.types.interrupt` & `Command(resume=...)`) before any consequential action
+- **RAG Knowledge Memory** — Index and semantically search saved webpages via PostgreSQL pgvector & Gemini 768-dim embeddings with source citations, isolated per user account
 - **Job Copilot** — ATS keyword matching, skill-gap analysis, and tailored resume bullet generation
 - **Smart Tab Management** — Domain-based tab grouping using `chrome.tabGroups` API
 - **Security** — Prompt injection defense, PII redaction, action whitelist, Zero-RCE policy
