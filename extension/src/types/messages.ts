@@ -108,4 +108,6 @@ export type NexusMessage =
   | { type: 'GET_TABS'; requestId: string }
   | { type: 'GET_TABS_RESULT'; requestId: string; payload: { tabs: TabInfo[] } }
   | { type: 'SMART_GROUP_TABS'; requestId: string; payload: { groupBy: 'domain' | 'topic' } }
-  | { type: 'SMART_GROUP_TABS_RESULT'; requestId: string; payload: { success: boolean; groupsCreated: number } };
+  | { type: 'SMART_GROUP_TABS_RESULT'; requestId: string; payload: { success: boolean; groupsCreated: number } }
+  | { type: 'EXTRACT_JOB_DETAILS'; requestId: string }
+  | { type: 'EXTRACT_JOB_DETAILS_RESULT'; requestId: string; payload: { title: string; company: string; location?: string; text: string; url: string } };

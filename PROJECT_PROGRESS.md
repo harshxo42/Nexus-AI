@@ -1,13 +1,13 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 22, 2026 — Milestone 8 Complete
+**Last Updated:** November 22, 2026 — Milestone 9 Complete
 
 ---
 
 ## 1. Project Overview
 
 - **Project Name:** Nexus AI — Agentic Browser Copilot
-- **Architecture:** Chrome Extension (Manifest V3) + FastAPI + LangGraph (v1.2.22) + PostgreSQL/pgvector + Redis + PKCE OAuth 2.0 Auth
+- **Architecture:** Chrome Extension (Manifest V3) + FastAPI + LangGraph (v1.2.22) + PostgreSQL/pgvector + Redis + PKCE OAuth 2.0 Auth + Resume-Aware Job Copilot
 - **Core Engineering Principle:** Observe → Plan → Decide → Validate → Approve → Execute → Verify
 - **Honesty Policy:** This document distinguishes **Implemented & Verified** (working, tested) from **Mock Implementation** (scaffolded but uses deterministic mocks), **In Progress**, and **Planned**.
 
@@ -21,13 +21,55 @@
 | **Phase B** | Contextual AI & Streaming Backend | ✅ Implemented & Verified | 13/13 Gemini + 11 API tests passing | FastAPI, PII Redactor, Prompt Injection Shield, Gemini 3.5 Flash Lite, SSE streaming |
 | **Phase C** | Agentic Automation & LangGraph (Milestones 6 & 7) | ✅ Implemented & Verified | 18 agent tests + 7 Playwright E2E | Genuine LangGraph 1.2.22 StateGraph, Durable Checkpointing, HITL interrupt/resume, Installed MV3 E2E |
 | **Phase D** | RAG Knowledge Memory & pgvector (Milestone 5) | ✅ Implemented & Verified | 13/13 RAG + 11 API tests passing | Gemini gemini-embedding-001 (768-dim), pgvector HNSW cosine index, URL deduplication, grounded Q&A with citations |
-| **Phase E** | Job Copilot (JD & Resume ATS Matcher) | ✅ Implemented & Verified | 2/2 job tests passing | ATS keyword matcher, skill-gap analysis, DB analysis model |
+| **Phase E** | Job Copilot (Milestone 9: Advanced Resume-Aware Engine) | ✅ Implemented & Verified | 14/14 Job Copilot tests passing + Benchmark | Multi-resume management, PDF/DOCX/TXT parser, 5-component ATS hybrid scoring, multi-resume ranking, grounded material generation, application tracker |
 | **Phase F** | Tab Productivity & Session Workspaces | 🟡 Mock Implementation | 1/1 tab tests passing | Domain clustering (mock), Tab Manager UI |
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 | **Phase I** | Production Auth, Multi-User Isolation & Durable State (Milestone 8) | ✅ Implemented & Verified | 22/22 auth, isolation, checkpoint & limiter tests passing | RFC 7636 PKCE S256, PyJWT, SqliteSaver/PostgresSaver durable checkpoints, restart recovery, user-scoped DB isolation |
 
-**Overall: 116 passed, 12 skipped backend tests (128 total).** 0 failures. Extension build: 0 TypeScript errors. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 7/7 real Chromium browser tests (3 content script pipeline + 4 installed MV3 extension bundle with background service worker, React sidepanel, and OAuth PKCE login modal). Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`.
+**Overall: 130 passed, 12 skipped backend tests (142 total).** 0 failures. Extension build: 0 TypeScript errors. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 8/8 real Chromium browser tests (3 content script pipeline + 5 installed MV3 extension bundle with background service worker, React sidepanel, OAuth PKCE login modal, and 4-view Job Copilot). Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`. Benchmark evaluation: 100% Top-1 Ranking Accuracy across technical archetypes, 90.0% precision, 93.8% recall, 3.67ms evaluation latency.
+
+---
+
+## 2c. Milestone 9 — Advanced Resume-Aware Job Copilot & ATS Hybrid Matcher (November 22, 2026)
+
+### 2c.1 Multi-Resume Management & Secure Document Parsing
+- Built memory-safe, zero-binary-dependency parser in `backend/app/jobs/parser.py` supporting `.pdf` (`pypdf`), `.docx` (`python-docx`), and `.txt`.
+- Enforces strict input validation: max 5MB file size limit, extension whitelist, and automated PII sanitization (redacting SSN and credit card patterns while retaining professional contact details).
+- Structured entity extraction: candidate name, contact links, education degrees, graduation years, estimated years of experience, categorized technical skills, and key project highlights.
+- Database models `ResumeModel` (`nexus_resumes`) and `JobApplicationModel` (`nexus_job_applications`) with user foreign keys and cascading multi-user isolation.
+
+### 2c.2 Explainable 5-Component ATS Hybrid Matching Engine
+- Implemented `HybridJobMatcher` in `backend/app/jobs/matcher.py` with mathematically explainable scoring:
+  - **Required Skills Match (35%)**: Direct matching against partitioned essential qualifications.
+  - **Preferred Skills Match (15%)**: Alignment with desired/nice-to-have capabilities.
+  - **Semantic Vector Alignment (20%)**: Cosine similarity using Gemini 768-dimensional embeddings (`gemini-embedding-001`).
+  - **Experience & Eligibility Verification (15%)**: Validates minimum years requirement; calculates proportional penalties and issues explicit warning flags if experience gap >= 2 years.
+  - **Project & Practical Evidence (15%)**: Verifies whether candidate matched skills are substantiated by project descriptions and experience bullet points rather than superficial keyword stuffing.
+- Multi-resume comparative ranking: evaluates all resumes belonging to a user against a target job description, sorts descending by composite score, and provides human-readable ranking rationales.
+
+### 2c.3 Grounded Application Material Generator
+- Hallucination-resistant generator in `backend/app/jobs/generator.py` producing:
+  - **Company-Specific Cover Letter**: Personalized to company mission and role requirements, drawing strictly from candidate verified history.
+  - **Recruiter Cold Email**: Concise (<150 words), high-impact LinkedIn/email pitch highlighting top 2 relevant achievements.
+  - **Hiring Manager Pitch**: Value-driven communication addressing technical challenges.
+  - **Application Q&A Answers**: Grounded responses to common prompts ("Why this company?", "Describe a difficult technical challenge", "Experience with tech stack").
+  - **Role-Specific Interview Prep**: 4-5 technical, architectural, behavioral, and culture-fit questions with resume-grounded talking points.
+- Strict negative prompting constraints: never hallucinates unlisted previous employers, dates, metrics, or degrees.
+
+### 2c.4 User-Scoped Job Application Tracker & Content Script Extractor
+- Content script message handler (`EXTRACT_JOB_DETAILS`) in `extension/src/content/index.ts` automatically parses Schema.org `JobPosting` JSON-LD and major job board DOM selectors (LinkedIn, Indeed, Greenhouse, Lever).
+- CRUD pipeline tracker with statuses: `saved`, `applied`, `interviewing`, `offered`, `rejected`.
+- Strict user authorization: users can only view, mutate, or delete their own applications and resumes.
+
+### 2c.5 Sidepanel UI & Comprehensive Test Suite
+- Completely redesigned `JobCopilotTab.tsx` with 4 sub-views: "Match & ATS", "Resumes", "Materials", "Tracker".
+- Automated benchmark script `backend/evaluation/benchmark_job_copilot.py`:
+  - 100.0% Top-1 Ranking Accuracy across all jobs.
+  - 90.00% Skill Extraction Precision, 93.75% Recall, 91.84% F1 Score.
+  - 3.67 ms average evaluation latency.
+- 14 comprehensive unit & integration tests in `backend/tests/test_job_copilot.py`.
+- Playwright E2E test in `backend/tests/test_installed_extension_e2e.py` verifying real MV3 sidepanel rendering and navigation across all 4 Job Copilot tabs.
 
 ---
 

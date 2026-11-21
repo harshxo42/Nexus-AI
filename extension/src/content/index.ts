@@ -485,5 +485,94 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
     return true;
   }
 
+  if (message.type === 'EXTRACT_JOB_DETAILS') {
+    try {
+      const details = extractJobPostingFromDom();
+      sendResponse({
+        type: 'EXTRACT_JOB_DETAILS_RESULT',
+        requestId: message.requestId,
+        payload: details,
+      });
+    } catch (err: unknown) {
+      const pageCtx = extractPageContext();
+      sendResponse({
+        type: 'EXTRACT_JOB_DETAILS_RESULT',
+        requestId: message.requestId,
+        payload: {
+          title: pageCtx.title,
+          company: pageCtx.domain,
+          text: pageCtx.cleanedText,
+          url: pageCtx.url,
+        },
+      });
+    }
+    return true;
+  }
+
   return false;
 });
+
+function extractJobPostingFromDom(): { title: string; company: string; location?: string; text: string; url: string } {
+  // 1. Check for Schema.org JobPosting JSON-LD
+  const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
+  for (const script of Array.from(jsonLdScripts)) {
+    try {
+      const data = JSON.parse(script.textContent || '{}');
+      const item = data['@type'] === 'JobPosting' ? data : (Array.isArray(data['@graph']) ? data['@graph'].find((g: any) => g['@type'] === 'JobPosting') : null);
+      if (item) {
+        const title = item.title || document.title;
+        const company = typeof item.hiringOrganization === 'string' ? item.hiringOrganization : (item.hiringOrganization?.name || window.location.hostname);
+        const descDiv = document.createElement('div');
+        descDiv.innerHTML = item.description || '';
+        const descText = descDiv.textContent || descDiv.innerText || '';
+        return {
+          title,
+          company,
+          location: item.jobLocation?.address?.addressLocality || undefined,
+          text: descText.trim() || extractPageContext().cleanedText,
+          url: window.location.href,
+        };
+      }
+    } catch (_) {}
+  }
+
+  // 2. DOM Selectors for major platforms
+  const titleSelectors = [
+    '.job-details-jobs-unified-top-card__job-title',
+    '.jobsearch-JobInfoHeader-title',
+    '.app-title',
+    '.posting-headline h2',
+    'h1',
+  ];
+  let title = '';
+  for (const sel of titleSelectors) {
+    const el = document.querySelector(sel);
+    if (el?.textContent?.trim()) {
+      title = el.textContent.trim();
+      break;
+    }
+  }
+
+  const companySelectors = [
+    '.job-details-jobs-unified-top-card__company-name',
+    '[data-company-name="true"]',
+    '.company-name',
+    '.posting-headline .sort-by-time',
+  ];
+  let company = '';
+  for (const sel of companySelectors) {
+    const el = document.querySelector(sel);
+    if (el?.textContent?.trim()) {
+      company = el.textContent.trim();
+      break;
+    }
+  }
+
+  const ctx = extractPageContext();
+  return {
+    title: title || ctx.title,
+    company: company || ctx.domain,
+    text: ctx.cleanedText,
+    url: window.location.href,
+  };
+}

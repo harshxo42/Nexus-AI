@@ -33,6 +33,8 @@ class UserModel(Base):
     sessions = relationship("AgentSessionModel", back_populates="user", cascade="all, delete-orphan")
     job_analyses = relationship("JobAnalysisModel", back_populates="user", cascade="all, delete-orphan")
     refresh_tokens = relationship("RefreshTokenModel", back_populates="user", cascade="all, delete-orphan")
+    resumes = relationship("ResumeModel", back_populates="user", cascade="all, delete-orphan")
+    job_applications = relationship("JobApplicationModel", back_populates="user", cascade="all, delete-orphan")
 
 
 class RefreshTokenModel(Base):
@@ -162,3 +164,48 @@ class NexusCheckpointWriteModel(Base):
     channel = Column(String(128), nullable=False)
     write_data = Column(JSON, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ResumeModel(Base):
+    __tablename__ = "nexus_resumes"
+
+    id = Column(String(64), primary_key=True, index=True)
+    user_id = Column(String(64), ForeignKey("nexus_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    filename = Column(String(256), nullable=False)
+    name = Column(String(256), nullable=False)
+    category = Column(String(64), default="General", nullable=False)  # "Full Stack", "Backend", "AI/ML", "DevOps"
+    raw_text = Column(Text, nullable=False)
+    parsed_data = Column(JSON, nullable=False)  # skills, education, experience, projects
+    embedding_json = Column(JSON, nullable=True)  # List[float] fallback
+    embedding_vec = Column(Vector(768), nullable=True)  # pgvector representation
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    user = relationship("UserModel", back_populates="resumes")
+    applications = relationship("JobApplicationModel", back_populates="resume")
+
+
+class JobApplicationModel(Base):
+    __tablename__ = "nexus_job_applications"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(String(64), ForeignKey("nexus_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    company = Column(String(256), nullable=False)
+    role = Column(String(512), nullable=False)
+    url = Column(String(2048), nullable=True)
+    location = Column(String(256), nullable=True)
+    workplace_type = Column(String(64), default="onsite", nullable=True)  # remote, hybrid, onsite
+    salary_range = Column(String(256), nullable=True)
+    job_description = Column(Text, nullable=True)
+    resume_id = Column(String(64), ForeignKey("nexus_resumes.id", ondelete="SET NULL"), nullable=True, index=True)
+    match_score = Column(Float, nullable=True)
+    match_breakdown = Column(JSON, nullable=True)  # breakdown of skill, semantic, eligibility scores
+    status = Column(String(64), default="saved", nullable=False)  # saved, applied, interviewing, offered, rejected
+    notes = Column(Text, nullable=True)
+    applied_date = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    user = relationship("UserModel", back_populates="job_applications")
+    resume = relationship("ResumeModel", back_populates="applications")
+

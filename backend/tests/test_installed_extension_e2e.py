@@ -194,3 +194,65 @@ def test_installed_extension_auth_ui_modal_and_personas():
 
             context.close()
 
+
+def test_installed_extension_job_copilot_tab():
+    """Verify that the installed extension sidepanel renders the Job Copilot tab with all 4 views."""
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+            time.sleep(1.0)
+
+            workers = context.service_workers
+            assert len(workers) >= 1
+            ext_id = workers[0].url.split("/")[2]
+
+            sidepanel = context.new_page()
+            sidepanel.goto(f"chrome-extension://{ext_id}/index.html")
+            time.sleep(1.0)
+
+            # 1. Switch to Jobs Tab in main navigation
+            jobs_tab_nav = sidepanel.locator("button:has-text('Jobs')")
+            assert jobs_tab_nav.count() >= 1, "Jobs tab not found in bottom nav"
+            jobs_tab_nav.first.click()
+            time.sleep(0.5)
+
+            # 2. Verify Job Copilot header and sub-tabs
+            body_text = sidepanel.inner_text("body")
+            assert "Match & ATS" in body_text
+            assert "Resumes" in body_text
+            assert "Materials" in body_text
+            assert "Tracker" in body_text
+            assert "Job Description Analyzer" in body_text
+
+            # 3. Click Resumes Sub-tab
+            resumes_btn = sidepanel.locator("button:has-text('Resumes')")
+            resumes_btn.first.click()
+            time.sleep(0.3)
+            assert "Upload New Resume" in sidepanel.inner_text("body")
+
+            # 4. Click Materials Sub-tab
+            materials_btn = sidepanel.locator("button:has-text('Materials')")
+            materials_btn.first.click()
+            time.sleep(0.3)
+            assert "Grounded Material Generator" in sidepanel.inner_text("body")
+
+            # 5. Click Tracker Sub-tab
+            tracker_btn = sidepanel.locator("button:has-text('Tracker')")
+            tracker_btn.first.click()
+            time.sleep(0.3)
+            assert "Tracked Job Pipeline" in sidepanel.inner_text("body")
+
+            context.close()
+
+

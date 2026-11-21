@@ -7,6 +7,8 @@ from backend.app.db.models import (
     AgentSessionModel,
     ActionTraceModel,
     JobAnalysisModel,
+    ResumeModel,
+    JobApplicationModel,
 )
 from backend.app.rag.embeddings import cosine_similarity
 
@@ -410,3 +412,169 @@ async def list_job_analyses(
     stmt = stmt.order_by(JobAnalysisModel.created_at.desc()).limit(limit)
     res = await db.execute(stmt)
     return list(res.scalars().all())
+
+
+# ==========================================
+# Milestone 9: Resume Management Repository
+# ==========================================
+
+async def create_resume(
+    db: AsyncSession,
+    resume_id: str,
+    user_id: str,
+    filename: str,
+    name: str,
+    category: str,
+    raw_text: str,
+    parsed_data: Dict[str, Any],
+    embedding_vec: Optional[List[float]] = None,
+) -> ResumeModel:
+    resume = ResumeModel(
+        id=resume_id,
+        user_id=user_id,
+        filename=filename,
+        name=name,
+        category=category,
+        raw_text=raw_text,
+        parsed_data=parsed_data,
+        embedding_json=embedding_vec,
+        embedding_vec=embedding_vec,
+    )
+    db.add(resume)
+    await db.flush()
+    return resume
+
+
+async def get_resume(
+    db: AsyncSession,
+    resume_id: str,
+    user_id: Optional[str] = None,
+) -> Optional[ResumeModel]:
+    stmt = select(ResumeModel).where(ResumeModel.id == resume_id)
+    if user_id is not None:
+        stmt = stmt.where(ResumeModel.user_id == user_id)
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none()
+
+
+async def list_resumes(
+    db: AsyncSession,
+    user_id: str,
+    limit: int = 50,
+) -> List[ResumeModel]:
+    stmt = (
+        select(ResumeModel)
+        .where(ResumeModel.user_id == user_id)
+        .order_by(ResumeModel.created_at.desc())
+        .limit(limit)
+    )
+    res = await db.execute(stmt)
+    return list(res.scalars().all())
+
+
+async def delete_resume(
+    db: AsyncSession,
+    resume_id: str,
+    user_id: str,
+) -> bool:
+    stmt = delete(ResumeModel).where(ResumeModel.id == resume_id, ResumeModel.user_id == user_id)
+    res = await db.execute(stmt)
+    await db.flush()
+    return res.rowcount > 0
+
+
+# ==========================================
+# Milestone 9: Job Application Tracker Repository
+# ==========================================
+
+async def create_job_application(
+    db: AsyncSession,
+    user_id: str,
+    company: str,
+    role: str,
+    url: Optional[str] = None,
+    location: Optional[str] = None,
+    workplace_type: Optional[str] = "onsite",
+    salary_range: Optional[str] = None,
+    job_description: Optional[str] = None,
+    resume_id: Optional[str] = None,
+    match_score: Optional[float] = None,
+    match_breakdown: Optional[Dict[str, Any]] = None,
+    status: str = "saved",
+    notes: Optional[str] = None,
+) -> JobApplicationModel:
+    app = JobApplicationModel(
+        user_id=user_id,
+        company=company,
+        role=role,
+        url=url,
+        location=location,
+        workplace_type=workplace_type,
+        salary_range=salary_range,
+        job_description=job_description,
+        resume_id=resume_id,
+        match_score=match_score,
+        match_breakdown=match_breakdown,
+        status=status,
+        notes=notes,
+    )
+    db.add(app)
+    await db.flush()
+    return app
+
+
+async def list_job_applications(
+    db: AsyncSession,
+    user_id: str,
+    status: Optional[str] = None,
+    limit: int = 100,
+) -> List[JobApplicationModel]:
+    stmt = select(JobApplicationModel).where(JobApplicationModel.user_id == user_id)
+    if status:
+        stmt = stmt.where(JobApplicationModel.status == status)
+    stmt = stmt.order_by(JobApplicationModel.created_at.desc()).limit(limit)
+    res = await db.execute(stmt)
+    return list(res.scalars().all())
+
+
+async def get_job_application(
+    db: AsyncSession,
+    application_id: int,
+    user_id: Optional[str] = None,
+) -> Optional[JobApplicationModel]:
+    stmt = select(JobApplicationModel).where(JobApplicationModel.id == application_id)
+    if user_id is not None:
+        stmt = stmt.where(JobApplicationModel.user_id == user_id)
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none()
+
+
+async def update_job_application(
+    db: AsyncSession,
+    application_id: int,
+    user_id: str,
+    **updates,
+) -> Optional[JobApplicationModel]:
+    app = await get_job_application(db, application_id, user_id=user_id)
+    if not app:
+        return None
+    for field, val in updates.items():
+        if hasattr(app, field) and val is not None:
+            setattr(app, field, val)
+    await db.flush()
+    return app
+
+
+async def delete_job_application(
+    db: AsyncSession,
+    application_id: int,
+    user_id: str,
+) -> bool:
+    stmt = delete(JobApplicationModel).where(
+        JobApplicationModel.id == application_id,
+        JobApplicationModel.user_id == user_id,
+    )
+    res = await db.execute(stmt)
+    await db.flush()
+    return res.rowcount > 0
+
