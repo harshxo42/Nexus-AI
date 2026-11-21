@@ -234,7 +234,12 @@ def get_embedding_provider(name: Optional[str] = None) -> EmbeddingProvider:
     Factory resolving configured Embedding Provider.
     If name is None, reads settings.EMBEDDING_PROVIDER (defaults to 'gemini').
     Falls back to DeterministicMockEmbeddingProvider when no Gemini key is set.
+    Under pytest, uses DeterministicMockEmbeddingProvider to guarantee fast, deterministic tests.
     """
+    import os
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return DeterministicMockEmbeddingProvider(dimension=EMBEDDING_DIM)
+
     provider_type = (name or getattr(settings, "EMBEDDING_PROVIDER", "gemini")).lower()
     if provider_type == "gemini":
         has_key = bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip())

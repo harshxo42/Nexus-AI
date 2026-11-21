@@ -58,9 +58,12 @@ Rule-based checks applied server-side (no LLM involvement):
 - For any action: selector does not target `<script>`, `<style>`, or `<iframe>` elements.
 
 ### Step 5 — Approve
-- The proposed action is surfaced to the user in the Side Panel with its `reasoning`.
+- The proposed action is evaluated by `is_consequential_action()`. Consequential actions (submitting forms, deleting data, financial transactions, account changes) automatically trigger a LangGraph interrupt (`langgraph.types.interrupt`).
+- The StateGraph is paused and persisted in durable memory (`MemorySaver`).
+- The proposed action is surfaced to the user in the Side Panel with its `reasoning` and impact badge.
 - The user must click **Approve** or **Reject**.
-- **No action is taken automatically.** There is no auto-approve mode.
+- **No consequential action is taken automatically.** Resumption is strictly mediated through `langgraph.types.Command(resume={"approved": True, ...})` binding to the authenticated `sessionId` thread.
+- If rejected, the graph exits cleanly without execution.
 
 ### Step 6 — Execute
 - After approval, the service worker calls `chrome.scripting.executeScript` to run the specific, pre-validated action in the content script.

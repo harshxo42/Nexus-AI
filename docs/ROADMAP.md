@@ -47,27 +47,28 @@
 
 ---
 
-## Phase C — Agentic Automation (Milestone 6 ✅)
+## Phase C — Agentic Automation & LangGraph (Milestones 6 & 7 ✅)
 
-> Real stateful multi-step browser agent. **Status: Implemented & Verified.**
+> Real stateful multi-step browser agent with genuine LangGraph StateGraph orchestration. **Status: Implemented & Verified.**
 
 | Feature | Status | Notes |
 | :--- | :--- | :--- |
 | DOM observation | ✅ | Content script indexes interactive elements: `nexusId`, `accessibleName`, `isDisabled`, `isVisible`, `value`, sensitive-field exclusion (password, card, OTP, PIN) |
-| LangGraph orchestration | ✅ | `NexusAgentOrchestrator` with 7-phase pipeline: Observe→Plan→Decide→Validate→Approve→Execute→Verify; session tracking, `maxSteps` guard, cancellation |
+| LangGraph StateGraph | ✅ | Official `langgraph 1.2.22` StateGraph with typed `AgentGraphState`, explicit nodes (Observe, Plan, Decide, Validate, Approve, Execute), conditional routing, and `MemorySaver` durable checkpointing |
+| Human approval gate (HITL) | ✅ | Native `langgraph.types.interrupt()` and `Command(resume=...)` approval resumption; consequential actions safely paused and persisted |
 | Gemini decision engine | ✅ | `GeminiDecisionAdapter`: structured JSON prompt, `gemini-3.5-flash-lite`, automatic mock fallback if key absent/network error |
 | Deterministic mock engine | ✅ | `DeterministicMockDecisionAdapter`: zero-network, goal-keyword routing, disabled-element awareness — used in all unit/integration tests |
 | Browser action executor | ✅ | Extension handles CLICK, TYPE, SELECT, SCROLL, NAVIGATE, WAIT_FOR_ELEMENT in live DOM (Playwright E2E verified) |
 | Action policy validation | ✅ | Zero-RCE whitelist + URI scheme block + `<script>` selector block; 11 policy tests passing |
-| Human approval gate (HITL) | ✅ | `is_consequential_action()` enforces approval for submit/delete/pay/apply/order regardless of LLM flag; tested with approval-before-execute enforcement |
+| Consequential gatekeeper | ✅ | `is_consequential_action()` enforces approval for submit/delete/pay/apply/order regardless of LLM flag; tested with approval-before-execute enforcement |
 | Stale element recovery | ✅ | `verify_action()` returns `safeToRetry=True` for idempotent SCROLL/WAIT; `False` for CLICK/TYPE/NAVIGATE |
-| Session lifecycle | ✅ | `create_session`, `run_step`, `verify`, `cancel`, `get_session` endpoints; in-memory state + DB persistence |
+| Session lifecycle & Checkpoints | ✅ | `create_session`, `run_step`, `verify`, `approval`, `cancel`, `get_session`, and `get_checkpoint_state` (`GET /api/v1/agent/session/{session_id}/checkpoint`) endpoints |
 | Sidepanel agent UI | ✅ | `AgentTab.tsx` with phase badges, approval modal, cancel button, trace history |
 | Sensitive-field filtering | ✅ | Passwords, OTP, PIN, security_code, CVV never indexed or typed into |
 | Prompt injection defence | ✅ | Goal text AND page content scanned for injection patterns before any action |
-| Playwright E2E | ✅ | 2/2 Playwright tests in real headless Chromium: DOM observation (sensitive exclusion), full TYPE→SELECT→WAIT→CLICK Submit pipeline in fixture page |
+| Playwright E2E Tests | ✅ | 6/6 Playwright Chromium E2E tests: 3 fixture DOM automation tests + 3 installed MV3 extension bundle tests with background service worker and React sidepanel UI |
 | Jev SDK adapter | 🟡 | `typesafe-sdk 0.7.5` integrated; 🔴 needs Jev API key for live calls |
-| Failure recovery auto-retry | ⬜ | Auto-retry with backoff not yet implemented; `safeToRetry` flag is returned |
+| Duplicate action prevention | ✅ | Tracks `targetNexusId` and `targetSelector` to prevent duplicate consequential submissions on resume |
 
 ---
 

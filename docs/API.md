@@ -24,6 +24,7 @@ All endpoints are prefixed with `/api/v1/` except the health check. All request 
   - [POST /api/v1/agent/approval](#post-apiv1agentapproval)
   - [POST /api/v1/agent/cancel](#post-apiv1agentcancel)
   - [GET /api/v1/agent/session/{session_id}](#get-apiv1agentsessionsession_id)
+  - [GET /api/v1/agent/session/{session_id}/checkpoint](#get-apiv1agentsessionsession_idcheckpoint)
 - [RAG Memory](#rag-memory)
   - [POST /api/v1/rag/index](#post-apiv1ragindex)
   - [POST /api/v1/rag/search](#post-apiv1ragsearch)
@@ -354,6 +355,28 @@ Retrieves full status and step history of a specific agent session.
   "status": "RUNNING",
   "currentStep": 3,
   "stepHistory": [ ... ]
+}
+```
+
+---
+
+### GET /api/v1/agent/session/{session_id}/checkpoint
+
+Retrieves the durable LangGraph checkpoint state snapshot for a given agent session thread. Returns raw state values, pending execution tasks, and the next node to execute.
+
+**Response `200 OK`:**
+```json
+{
+  "values": {
+    "sessionId": "sess-a1b2c3d4e5f6",
+    "goal": "Submit order transaction",
+    "status": "APPROVAL_REQUIRED",
+    "isApproved": false,
+    "currentStep": 2,
+    "trace": [ ... ]
+  },
+  "next": ["approve"],
+  "tasks": 1
 }
 ```
 

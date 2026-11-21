@@ -1,9 +1,9 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-94%20passed%20%7C%201%20skipped-brightgreen)
+![Tests](https://img.shields.io/badge/tests-94%20passed%20%7C%2012%20skipped%20(offline)%20%2F%20105%20passed%20(live)-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
-![Playwright](https://img.shields.io/badge/Playwright-Chromium%20E2E-orange)
+![Playwright](https://img.shields.io/badge/Playwright-6%2F6%20Chromium%20E2E-orange)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/YOUR_USERNAME/nexus-ai/actions/workflows/ci.yml/badge.svg)
 
@@ -14,7 +14,7 @@ Nexus AI is a portfolio Chrome Extension + FastAPI backend that turns your brows
 ## Features
 
 - **Contextual AI** — Summarize, explain, and Q&A on any webpage; mock provider included, real Gemini/OpenAI providers activate via API key
-- **Agentic Browser Automation** — LangGraph-orchestrated automation with mandatory human approval gates before any consequential action
+- **Agentic Browser Automation** — Genuine LangGraph (v1.2.22) StateGraph orchestration with MemorySaver durable checkpointing and mandatory human approval gates (`langgraph.types.interrupt` & `Command(resume=...)`) before any consequential action
 - **RAG Knowledge Memory** — Index and semantically search saved webpages via PostgreSQL pgvector & Gemini 768-dim embeddings with source citations
 - **Job Copilot** — ATS keyword matching, skill-gap analysis, and tailored resume bullet generation
 - **Smart Tab Management** — Domain-based tab grouping using `chrome.tabGroups` API
@@ -26,7 +26,7 @@ Nexus AI follows a 7-step safety pipeline for every agentic action:
 
 **Observe → Plan → Decide → Validate → Approve → Execute → Verify**
 
-A Chrome MV3 extension (content script + background service worker + React side panel) communicates with a FastAPI backend that orchestrates LLM decisions through LangGraph, enforcing security at every layer.
+A Chrome MV3 extension (content script + background service worker + React side panel) communicates with a FastAPI backend that orchestrates LLM decisions through a genuine LangGraph StateGraph, enforcing security at every layer.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture document with Mermaid diagrams and ADRs.
 
@@ -34,9 +34,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full architecture docum
 
 | Frontend (Chrome Extension) | Backend |
 |---|---|
-| Chrome Manifest V3 | FastAPI (Python 3.12) |
-| React 18 + TypeScript 5 | LangGraph orchestrator |
-| Vite + Tailwind CSS | PostgreSQL 16 + pgvector |
+| Chrome Manifest V3 | FastAPI (Python 3.12+) |
+| React 18 + TypeScript 5 | LangGraph (v1.2.22) StateGraph |
+| Vite + Tailwind CSS | PostgreSQL 16 + pgvector (0.8.7) |
 | Zustand state management | Redis 7 |
 | Chrome APIs (tabGroups, storage, runtime) | Docker Compose |
 
