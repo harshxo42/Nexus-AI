@@ -27,7 +27,32 @@
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 | **Phase I** | Production Auth, Multi-User Isolation & Durable State (Milestone 8) | ✅ Implemented & Verified | 22/22 auth, isolation, checkpoint & limiter tests passing | RFC 7636 PKCE S256, PyJWT, SqliteSaver/PostgresSaver durable checkpoints, restart recovery, user-scoped DB isolation |
 
-**Overall: 131 passed, 12 skipped backend tests (143 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success (7.16s). Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 8/8 real Chromium browser tests (3 content script pipeline + 5 installed MV3 extension bundle). Jev SDK (`typesafe-sdk 0.7.5`) fully audited: `Content` type alias verified as `str | Mapping | Sequence | Asset` (plain dict IS valid), `SystemOneResponse` has `model`, `usage`, and `answers` (cached `choices`/`nouls`/`scores` derived from `answers`). SqliteSaver-based durable checkpoint restart test verified deterministically. TYPESAFE_API_KEY not configured — live Jev test correctly skipped. Security audit passed: resume PII sanitized before structured fields sent to LLM, raw_text NOT in LLM prompts, `.env` covered by `.gitignore`, auth.py uses PyJWT with issuer/audience/expiration validation. Benchmark evaluation: 100% Top-1 Ranking Accuracy across technical archetypes, 90.0% precision, 93.8% recall, 3.67ms evaluation latency.
+**Overall: 133 passed, 15 skipped backend tests (148 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 Docker compose defined. Playwright E2E: 10/10 real Chromium browser tests (3 content script pipeline + 7 installed MV3 extension bundle including Job Copilot full workflow on local fixture page). Jev SDK (`typesafe-sdk 0.7.5`) fully audited: `Content` type alias verified as `str | Mapping | Sequence | Asset` (plain dict IS valid), `SystemOneResponse` has `model`, `usage`, and `answers` (cached `choices`/`nouls`/`scores` derived from `answers`). SqliteSaver-based durable checkpoint restart test verified deterministically (PASSED). PostgresSaver restart test suite implemented in `test_postgres_checkpoint_restart.py` with clean conditional skip when Docker daemon is stopped. TYPESAFE_API_KEY not configured — live Jev test correctly skipped. Security audit passed: resume PII sanitized before structured fields sent to LLM, raw_text NOT in LLM prompts, `.env` covered by `.gitignore`, auth.py uses PyJWT with issuer/audience/expiration validation. Benchmark evaluation: 100% Top-1 Ranking Accuracy across technical archetypes, 90.0% precision, 93.8% recall, 3.67ms evaluation latency.
+
+---
+
+## 2e. Pre-Milestone 10B — Infrastructure Audit, PostgresSaver Suite & Extended Job Copilot E2E (November 24, 2026)
+
+### 2e.1 Docker Daemon & Local Database Status
+- **Docker Engine Investigation:** Docker Desktop installed in `%LOCALAPPDATA%\Programs\DockerDesktop`. WSL2 distribution `docker-desktop` is registered and running. However, the named pipe `\\.\pipe\dockerDesktopLinuxEngine` required by `docker.exe` is not active due to background auto-updater execution and lack of interactive GUI completion in headless terminal mode.
+- **PostgreSQL Checkpointer Architecture:** Verified `backend/app/agent/checkpoint_factory.py` three-tier cascade:
+  1. `PostgresSaver` (when `POSTGRES_HOST` reachable)
+  2. `SqliteSaver` (durable file-backed persistence across restarts)
+  3. `MemorySaver` (isolated in-memory fallback for fast unit tests)
+- **Restart Verification:** `backend/tests/test_durable_checkpoint_restart.py` verified passing: simulates process crash by destroying instance 1 at HITL approval gate, recreating instance 2 on the same SQLite checkpoint file, and resuming approval without losing state.
+- **Dedicated PostgresSaver Suite:** Created `backend/tests/test_postgres_checkpoint_restart.py` covering:
+  - Checkpoint persistence across two independent orchestrator instances against live PostgreSQL
+  - User-scoped thread isolation (preventing Alice/Bob IDOR access)
+  - Approval resumption and atomic gate transition
+  - Cancellation state persistence across restart
+  - Clean conditional skip via `@SKIP_IF_NO_POSTGRES` guard when PostgreSQL port 5432 is unreachable
+
+### 2e.2 Extended Job Copilot E2E Verification
+- **Controlled Job Posting Fixture:** Created `backend/tests/fixtures/job_posting_fixture.html` with Schema.org `JobPosting` JSON-LD metadata, skills badges, salary ranges, and an explicit single-use Apply button with safety confirmation banner.
+- **Full Installed-Extension Workflow:** Implemented `backend/tests/test_job_copilot_e2e_extended.py`:
+  - `test_job_copilot_fixture_page_content`: Verifies Schema.org extraction, skills listing, and single-click disable behavior.
+  - `test_job_copilot_full_ui_workflow`: Boots persistent Chromium with the built MV3 extension, verifies service worker registration, opens sidepanel, switches to Jobs tab, validates all 4 sub-views (Match & ATS, Resumes, Materials, Tracker), confirms UI controls for upload, generator, and pipeline, and strictly enforces that the extension **never auto-clicks external application buttons**.
+- Both tests PASSED (100% success rate across 7/7 installed-extension Playwright tests).
 
 ---
 

@@ -187,7 +187,7 @@
 | Phase I | Multi-User Auth & Durable State | ✅ Implemented & Verified |
 | Phase J | Jev Integration | 🔴 SDK Verified; Pending API Key |
 
-**Test coverage:** 131 passed, 12 skipped · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 5/5 installed extension + 3/3 content script = 8/8 · **Deployment:** Local only
+**Test coverage:** 133 passed, 15 skipped · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 7/7 installed extension + 3/3 content script = 10/10 · **Deployment:** Local only
 
 ### Immediate Next Steps (Milestone 10B)
 

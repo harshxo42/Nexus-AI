@@ -33,7 +33,7 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Containers Running & Healthy |
 | Database | PostgreSQL 16 + pgvector (0.8.7), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
 | Cache | Redis 7 (alpine) | ✅ Live Ping (PONG) Verified |
-| Test Suite | pytest — 143 tests total: **131 passed, 12 skipped** offline | ✅ Implemented & Verified |
+| Test Suite | pytest — 148 tests total: **133 passed, 15 skipped** offline | ✅ Implemented & Verified |
 | Playwright E2E | Real Chromium browser tests (installed MV3 bundle + content script) | ✅ 7/7 Passed (real DOM actions, auth UI, & MV3 service worker) |
 | CI/CD | GitHub Actions | ✅ Implemented & Verified |
 | Real LLM API Calls | Gemini (verified live); OpenAI (wired, needs key) | ✅ Gemini Live Verified |

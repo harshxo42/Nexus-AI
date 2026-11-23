@@ -1,9 +1,9 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-131%20passed%20%7C%2012%20skipped%20(offline)-brightgreen)
+![Tests](https://img.shields.io/badge/tests-133%20passed%20%7C%2015%20skipped%20(offline)-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
-![Playwright](https://img.shields.io/badge/Playwright-8%2F8%20Chromium%20E2E-orange)
+![Playwright](https://img.shields.io/badge/Playwright-10%2F10%20Chromium%20E2E-orange)
 ![Jev](https://img.shields.io/badge/Jev%20SDK-typesafe--sdk%200.7.5%20verified-blueviolet)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/YOUR_USERNAME/nexus-ai/actions/workflows/ci.yml/badge.svg)
@@ -84,7 +84,7 @@ npm run build
 
 ```bash
 python -m pytest backend/tests -v
-# 131 passed, 12 skipped — Milestone 10A verified
+# 133 passed, 15 skipped — Pre-10B verification verified
 ```
 
 ## Project Structure
@@ -140,7 +140,7 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the full security design.
 
 ## Development Status
 
-> This is a portfolio project — Milestone 10A. **131 backend tests passed, 12 skipped. 8/8 Playwright Chromium E2E tests passed. 0 TypeScript errors. Vite production build verified.** Real Gemini generation, embeddings, and LangGraph StateGraph orchestration active. TypeSafe AI Jev SDK (`typesafe-sdk` v0.7.5) source-audited and adapter verified. Live Jev integration activates when `TYPESAFE_API_KEY` is set in `.env`. AI features use mock providers by default; real Gemini/Jev providers activate when API keys are configured. The extension requires a local backend; it is not deployed to any public server.
+> This is a portfolio project — Milestone 10A / Pre-10B. **133 backend tests passed, 15 skipped. 10/10 Playwright Chromium E2E tests passed (7 installed-extension + 3 content-script). 0 TypeScript errors. Vite production build verified.** Real Gemini generation, embeddings, and LangGraph StateGraph orchestration active. TypeSafe AI Jev SDK (`typesafe-sdk` v0.7.5) source-audited and adapter verified. Live Jev integration activates when `TYPESAFE_API_KEY` is set in `.env`. AI features use mock providers by default; real Gemini/Jev providers activate when API keys are configured. The extension requires a local backend; it is not deployed to any public server.
 
 ## License
 
