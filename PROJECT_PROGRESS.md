@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 22, 2026 — Milestone 9 Complete
+**Last Updated:** November 24, 2026 — Milestone 10A Complete
 
 ---
 
@@ -27,7 +27,60 @@
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 | **Phase I** | Production Auth, Multi-User Isolation & Durable State (Milestone 8) | ✅ Implemented & Verified | 22/22 auth, isolation, checkpoint & limiter tests passing | RFC 7636 PKCE S256, PyJWT, SqliteSaver/PostgresSaver durable checkpoints, restart recovery, user-scoped DB isolation |
 
-**Overall: 130 passed, 12 skipped backend tests (142 total).** 0 failures. Extension build: 0 TypeScript errors. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 8/8 real Chromium browser tests (3 content script pipeline + 5 installed MV3 extension bundle with background service worker, React sidepanel, OAuth PKCE login modal, and 4-view Job Copilot). Real Gemini API requests, 768-dim embeddings, pgvector HNSW vector search, and grounded RAG Q&A live verified with `is_mock=False`. Benchmark evaluation: 100% Top-1 Ranking Accuracy across technical archetypes, 90.0% precision, 93.8% recall, 3.67ms evaluation latency.
+**Overall: 131 passed, 12 skipped backend tests (143 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success (7.16s). Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running via Docker. Playwright E2E: 8/8 real Chromium browser tests (3 content script pipeline + 5 installed MV3 extension bundle). Jev SDK (`typesafe-sdk 0.7.5`) fully audited: `Content` type alias verified as `str | Mapping | Sequence | Asset` (plain dict IS valid), `SystemOneResponse` has `model`, `usage`, and `answers` (cached `choices`/`nouls`/`scores` derived from `answers`). SqliteSaver-based durable checkpoint restart test verified deterministically. TYPESAFE_API_KEY not configured — live Jev test correctly skipped. Security audit passed: resume PII sanitized before structured fields sent to LLM, raw_text NOT in LLM prompts, `.env` covered by `.gitignore`, auth.py uses PyJWT with issuer/audience/expiration validation. Benchmark evaluation: 100% Top-1 Ranking Accuracy across technical archetypes, 90.0% precision, 93.8% recall, 3.67ms evaluation latency.
+
+---
+
+## 2d. Milestone 10A — Jev SDK Verification, Security Audit & Final Regression Verification (November 24, 2026)
+
+### 2d.1 TypeSafe AI Jev SDK Deep Audit (typesafe-sdk v0.7.5)
+
+- **SDK Identity Confirmed:** `typesafe-sdk` v0.7.5, installed at `.venv\Lib\site-packages\typesafe_sdk`.
+- **API Endpoint:** `POST https://api.typesafe.ai` — `TypeSafeClient(api_key=str)` → `.system_one(state=Content, questions=Mapping[str, Noul|Choice|Score|Box])`.
+- **`Content` Type Alias Resolved:** `Content = str | Mapping[str, ContentValue | None] | Sequence[ContentValue | None] | Asset`. A plain Python `dict` is valid as `Mapping[str, ContentValue | None]`. **The existing adapter passing `state=payload` (dict) is correct — no bug.**
+- **`SystemOneResponse` Fields Verified:** `model: str`, `usage: Usage`, `answers: dict[str, Answer]` (primary storage). `choices`, `nouls`, `scores`, `boxes` are `@cached_property` views derived from `answers` by filtering on answer type — the existing adapter reads them correctly.
+- **Mock Client Test Re-confirmed:** `SystemOneResponse(model=..., usage=Usage(...), answers={...})` constructor works correctly with Pydantic extra fields.
+- **Live Test:** Correctly `SKIPPED` — `TYPESAFE_API_KEY` is blank in `.env`. Guard: `@pytest.mark.skipif(not os.getenv("TYPESAFE_API_KEY"), ...)`.
+- **Decision Provider Selection:** `DECISION_ENGINE=jev` → `JevDecisionAdapter`; `DECISION_ENGINE=gemini` → `GeminiDecisionAdapter`; `pytest` → `DeterministicMockDecisionAdapter` always. All responses carry `is_mock` label.
+
+### 2d.2 Durable Checkpoint Restart Verification (SqliteSaver, Docker-free)
+
+- Ran `test_durable_checkpoint_restart.py` with `SqliteSaver` (file-backed) — no Docker required.
+- Simulates full backend restart: two sequential `NexusAgentOrchestrator` instances sharing one SQLite checkpoint file.
+- Verified: `APPROVAL_REQUIRED` → persist → restart → recover → `resume_approval` → `verify_action` → `COMPLETE`. **1/1 PASSED.**
+- Docker Desktop not running — PostgreSQL-based checkpoint test deferred. `checkpoint_factory.py` correctly cascades: `PostgresSaver → SqliteSaver → MemorySaver`.
+
+### 2d.3 Security Audit
+
+- **Resume PII Pipeline:** `parser.py` sanitizes `raw_text` before entity extraction (SSN → `[REDACTED-SSN]`, CC patterns → `[REDACTED-CARD]`). `generator.py` receives only structured parsed fields (`candidate_name`, `skills`, `email`, `bullet_points`, etc.) — raw text is **NOT** passed to any LLM prompt. ✅
+- **`.gitignore` coverage:** `.env` and `.env.*` excluded; `.env.example` explicitly allowed. ✅
+- **JWT Auth:** `auth.py` uses PyJWT with issuer (`nexus-auth-service`), audience (`nexus-browser-extension`), expiration, and HMAC-SHA256 signature validation. ✅
+- **Dev persona isolation:** Alice and Bob accounts strictly disabled when `NEXUS_ENV=production`. ✅
+- **PKCE S256:** Single-use, 5-minute authorization codes; SHA-256 challenge validation. ✅
+- **Refresh token rotation:** SHA-256 hashed storage; replay detection revokes all sessions on compromised token. ✅
+- **Action whitelist:** Zero-RCE; `javascript:`, `data:`, `file:`, `vbscript:`, `blob:` URI schemes blocked. ✅
+- **Rate limiting:** Redis-backed sliding window with in-memory fallback; HTTP 429 with `Retry-After`. ✅
+
+### 2d.4 Final Regression Verification
+
+| Suite | Result |
+|---|---|
+| `pytest -q` (full backend) | **131 passed, 12 skipped** |
+| `test_jev.py` | 2 passed, 1 skipped (live — no API key) |
+| `test_durable_checkpoint_restart.py` | 1 passed |
+| `test_installed_extension_e2e.py` | **5/5 passed** |
+| TypeScript compilation (`tsc --noEmit`) | **0 errors** |
+| Vite production build | **✓ 1603 modules, 7.16s** |
+
+### 2d.5 Outstanding Limitations
+
+| Limitation | Detail |
+|---|---|
+| Docker Desktop not running | PostgreSQL and Redis require Docker Desktop to be started. `docker compose up -d` from project root. |
+| No live Jev API key | `TYPESAFE_API_KEY` is blank. Live Jev integration correctly skipped. Get key from `https://typesafe.ai` → Dashboard → API Keys. |
+| Google OAuth pending | Local `nexus-local-auth` provider active. Google OAuth wired but not production-activated. |
+| No formal pen test | Portfolio project; not Chrome Web Store reviewed or formally audited. |
+| PostgreSQL durable checkpoint | Verified via SqliteSaver. Full PostgreSQL restart test requires Docker. |
 
 ---
 

@@ -206,6 +206,23 @@ The service worker restores its in-memory state from `chrome.storage.session` on
 
 ---
 
+## Resume PII Sanitization Pipeline
+
+The Job Copilot resume parser enforces strict PII sanitization before any external AI call:
+
+1. **Input validation:** File extension whitelist (`.pdf`, `.docx`, `.txt`), 5 MB maximum size limit.
+2. **Text extraction:** Raw bytes parsed via `pypdf` (PDF), `python-docx` (DOCX), or UTF-8 decode (TXT).
+3. **PII sanitization:** `sanitize_pii()` runs regex substitution before entity extraction:
+   - SSN `\d{3}-\d{2}-\d{4}` → `[REDACTED-SSN]`
+   - 16-digit CC-like patterns `(\d{4}[ -]?){3}\d{4}` → `[REDACTED-CARD]`
+4. **Structured extraction:** `extract_entities()` runs on the **sanitized** text, producing named fields (`candidate_name`, `skills`, `email`, `links`, `education`, `bullet_points`, `projects`).
+5. **LLM boundary:** `generator.py` receives only the structured **parsed fields dict**, NOT the raw or sanitized `raw_text`. Raw resume text is **never included in any LLM prompt**.
+
+> [!IMPORTANT]
+> Even in `generate_custom()` mode, the `context` variable contains `resume_data` (a structured dict of parsed fields), not the raw file bytes or the sanitized raw text string. No resume raw content is sent to external AI services.
+
+---
+
 ## Known Limitations
 
 | Limitation | Detail |
@@ -215,4 +232,6 @@ The service worker restores its in-memory state from `chrome.storage.session` on
 | **Localhost-only in development** | The backend binds to `127.0.0.1:8000` with permissive CORS (`*`); restrict `CORS_ORIGINS` before any public deployment |
 | **Mock provider trust** | `MockProvider` returns static strings; it cannot exhibit real LLM misbehaviour, so injection tests must use a real provider |
 | **Pattern-based injection detection** | Heuristic only; a sufficiently crafted adversarial page could evade detection |
-| **No auth between extension and backend** | In local dev the backend has no authentication layer; add an API key or mTLS before exposing it over a network |
+| **Google OAuth pending** | Local `nexus-local-auth` dev personas (Alice & Bob) are the only active provider; Google OAuth is wired but not production-activated |
+| **Jev live integration pending** | `TYPESAFE_API_KEY` not configured; Jev adapter falls back to deterministic mock. Live calls require key from `https://typesafe.ai` |
+| **PostgreSQL checkpoint not Docker-verified** | Durable restart test verified via SqliteSaver. Full PostgreSQL restart requires Docker Desktop running |

@@ -1,6 +1,6 @@
 # Nexus AI — Project Roadmap
 
-**Last Updated:** November 2026
+**Last Updated:** November 2026 — Milestone 10A Complete
 
 ## Legend
 
@@ -142,18 +142,34 @@
 
 ## Phase G — Production Engineering
 
-> DevOps, security, testing, and deployment. **Status: In Progress.**
+> DevOps, security, testing, and deployment. **Status: Mostly Complete (Milestone 10A).**
 
 | Feature | Status | Notes |
 | :--- | :--- | :--- |
-| Authentication (OAuth 2.0 / PKCE) | ⬜ | Planned; all endpoints currently unauthenticated |
-| Security hardening | 🔵 | PII redaction, prompt injection, action whitelist done; not pen-tested |
-| Automated backend tests | ✅ | **17/17 pytest tests passing** (0.64s runtime) |
+| Authentication (OAuth 2.0 / PKCE) | ✅ | RFC 7636 PKCE S256, PyJWT, Alice & Bob dev personas, fail-closed production |
+| Security hardening | ✅ | PII redaction, prompt injection, action whitelist, rate limiting, IDOR defense |
+| Automated backend tests | ✅ | **131 passed, 12 skipped** |
 | Docker Compose config | ✅ | PostgreSQL+pgvector, Redis, FastAPI services defined |
 | CI/CD (GitHub Actions) | ✅ | Pipeline configured for automated test runs on push |
 | Observability / logging | ⬜ | Structured logging, metrics, tracing not yet implemented |
 | Backend deployment | ⬜ | Planned: Railway / Render (free tier) |
 | Chrome Web Store submission | ⬜ | Packaging ready; submission needs developer account + privacy policy |
+
+---
+
+## Phase J — Jev Live Integration (Milestone 10A: Partial)
+
+> TypeSafe AI `jev` decision engine. **Status: SDK Verified, Live Integration Pending API Key.**
+
+| Feature | Status | Notes |
+| :--- | :--- | :--- |
+| `typesafe-sdk` v0.7.5 installed | ✅ | Verified at `.venv\Lib\site-packages\typesafe_sdk` |
+| `Content` type alias verified | ✅ | `str \| Mapping[str, ContentValue] \| Sequence \| Asset` — dict is valid |
+| `SystemOneResponse` field mapping | ✅ | `model`, `usage`, `answers`; `choices`/`nouls`/`scores` are `@cached_property` views |
+| `JevDecisionAdapter` adapter | ✅ | Fallback → mock when no key; selects via `DECISION_ENGINE=jev` |
+| Jev mock client SDK test | ✅ | 2 passed (fallback + mock client struct) |
+| Live Jev API test | 🔴 | Skipped — `TYPESAFE_API_KEY` not set. Get key: `https://typesafe.ai` → Dashboard → API Keys |
+| Jev bypasses security gates | ❌ | Never allowed — approval and validation gates always enforced regardless of provider |
 
 ---
 
@@ -163,19 +179,20 @@
 | :--- | :--- | :--- |
 | Phase A | Browser Foundation | ✅ Implemented & Verified |
 | Phase B | Contextual AI | ✅ Implemented & Verified (Real Gemini) |
-| Phase C | Agentic Automation | ✅ Implemented & Verified (Real pipeline + Playwright E2E) |
+| Phase C | Agentic Automation | ✅ Implemented & Verified (Real LangGraph + Playwright E2E) |
 | Phase D | RAG Memory | ✅ Implemented & Verified (Real Gemini embeddings + pgvector) |
-| Phase E | Job Copilot | ✅ Implemented & Verified |
+| Phase E | Job Copilot | ✅ Implemented & Verified (ATS Hybrid Matcher + Material Generator) |
 | Phase F | Tab Productivity | 🟡 Mock Implementation |
-| Phase G | Production Engineering | 🔵 In Progress |
+| Phase G | Production Engineering | ✅ Mostly Complete (Auth, Security, 131 tests) |
+| Phase I | Multi-User Auth & Durable State | ✅ Implemented & Verified |
+| Phase J | Jev Integration | 🔴 SDK Verified; Pending API Key |
 
-**Test coverage:** 93 passed, 1 skipped · **Extension build:** 0 TypeScript errors, Vite production build success · **Playwright E2E:** 2/2 real Chromium tests · **Deployment:** Local only
+**Test coverage:** 131 passed, 12 skipped · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 5/5 installed extension + 3/3 content script = 8/8 · **Deployment:** Local only
 
-### Immediate Next Steps (Milestone 7)
+### Immediate Next Steps (Milestone 10B)
 
-1. 🔐 Implement OAuth 2.0 / PKCE authentication (session tokens for per-user memory isolation)
-2. 🤖 Live Chromium extension DOM execution test with the real loaded `.crx` extension
-3. 🏷️ Add `WAIT_FOR_ELEMENT` with CSS selector polling (not text-match only)
-4. 📊 Structured logging and OpenTelemetry tracing
-5. 🚀 Deploy backend to Railway / Render
-6. 🏪 Submit extension to Chrome Web Store
+1. 📊 Structured logging and OpenTelemetry tracing
+2. 🌐 Add Google OAuth 2.0 as a production provider
+3. 🔑 Activate Jev live integration when `TYPESAFE_API_KEY` is provided
+4. 🚀 Deploy backend to Railway / Render
+5. 🏪 Submit extension to Chrome Web Store

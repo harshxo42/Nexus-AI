@@ -33,7 +33,7 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Containers Running & Healthy |
 | Database | PostgreSQL 16 + pgvector (0.8.7), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
 | Cache | Redis 7 (alpine) | ✅ Live Ping (PONG) Verified |
-| Test Suite | pytest — 128 tests total: **116 passed, 12 skipped** offline | ✅ Implemented & Verified |
+| Test Suite | pytest — 143 tests total: **131 passed, 12 skipped** offline | ✅ Implemented & Verified |
 | Playwright E2E | Real Chromium browser tests (installed MV3 bundle + content script) | ✅ 7/7 Passed (real DOM actions, auth UI, & MV3 service worker) |
 | CI/CD | GitHub Actions | ✅ Implemented & Verified |
 | Real LLM API Calls | Gemini (verified live); OpenAI (wired, needs key) | ✅ Gemini Live Verified |
@@ -71,7 +71,7 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 
 - **End-to-End Integration Test Suite** — verifies full 7-phase cycle: content script extraction → context synthesis → agent decision (mock, deterministic) → security validation → human approval gate enforcement → DOM execution simulation → database persistence → outcome verification.
 
-- **94 passed, 1 skipped backend tests (32.69s full suite with live API)** across 11 test modules covering live Gemini generation & streaming, Gemini embeddings (768-dim), pgvector persistence, ANN retrieval, source citations, real 7-phase agent pipeline, database persistence, E2E integration, 3 E2E Playwright Chromium browser tests, Gemini provider fallback, Jev SDK contract, API endpoints, RAG chunking, ATS keyword matching, and security controls.
+- **94 passed, 1 skipped backend tests (32.69s full suite with live API)** across 11 test modules covering live Gemini generation & streaming, Gemini embeddings (768-dim), pgvector persistence, ANN retrieval, source citations, real 7-phase agent pipeline, database persistence, E2E integration, 3 E2E Playwright Chromium browser tests, Gemini provider fallback, Jev SDK contract, API endpoints, RAG chunking, ATS keyword matching, and security controls. **Milestone 10A: 131 passed, 12 skipped (143 total).**
 
 - **Chrome MV3 extension:** background service worker with tab sync, content script with sensitive-field exclusion (`password`, `card`, `cvv`, `cvc`, `ssn`, `secret`, `token`, `passcode`, `otp`, `pin`, `security_code`), stable `data-nexus-id` element tagging, `accessibleName` and `isDisabled` detection, sidepanel React app with dark/light UI, typed message passing (`types/messages.ts`), 0 TypeScript errors, Vite production build verified. RAG Memory UI connected live to backend. Agent Tab with phase badges, approval modal, cancel workflow, trace history.
 
@@ -157,7 +157,7 @@ Playwright E2E: 2/2 real Chromium browser tests — DOM observation, full execut
 
 4. **Built a multi-layer prompt injection defense system** scanning both user goal text and untrusted page content for adversarial directives before any LLM call or agent action is dispatched.
 
-5. **Integrated and debugged the Jev SDK (typesafe-sdk 0.7.5)** as a structured decision engine adapter — traced response field deserialization failures to incorrect field names (`.answers` vs SDK-actual `.choices`, `.nouls`), authoring a corrected `JevDecisionAdapter` with proper field mapping.
+5. **Audited and verified the TypeSafe AI Jev SDK (typesafe-sdk 0.7.5)** at the source level — confirmed `Content` is a `str | Mapping | Sequence | Asset` type alias (plain dict IS valid), verified `SystemOneResponse` stores answers in `answers: dict[str, Answer]` with `choices`/`nouls`/`scores` as `@cached_property` derived views, and confirmed the existing `JevDecisionAdapter` correctly maps all fields. Distinguished live from mock API tests with `@pytest.mark.skipif` guards.
 
 6. **Built an ATS (Applicant Tracking System) job matcher** that extracts skill keywords from job descriptions, computes intersection and gap analysis against resume text, and returns structured match scores — verified by integration test against realistic JD/resume pairs.
 

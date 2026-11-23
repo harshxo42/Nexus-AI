@@ -375,10 +375,11 @@ For full details see [`docs/SECURITY.md`](SECURITY.md).
 
 ### ADR-006: Decision Engine Adapter Strategy & Dual-Mode Runtime
 
-**Status:** Accepted & Implemented (Milestones 6 & 7)  
-**Context:** The agentic execution pipeline requires high-quality reasoning in live browser operation while maintaining 100% deterministic, zero-network-dependency CI and local pytest execution.  
+**Status:** Accepted & Implemented (Milestones 6, 7, and 10A)
+**Context:** The agentic execution pipeline requires high-quality reasoning in live browser operation while maintaining 100% deterministic, zero-network-dependency CI and local pytest execution.
 **Decision:**
 1. Define `DecisionEngine` Protocol implemented by `GeminiDecisionAdapter` (`gemini-3.5-flash-lite`), `DeterministicMockDecisionAdapter`, and `JevDecisionAdapter`.
-2. Implement environment-aware engine resolution: in normal application runtime (uvicorn/production), the orchestrator automatically binds to `GeminiDecisionAdapter` when `GEMINI_API_KEY` is configured; under `pytest` (`PYTEST_CURRENT_TEST`), it automatically selects `DeterministicMockDecisionAdapter`.
-3. Genuine LangGraph Compilation: The orchestrator binds to the compiled `StateGraph` backed by `MemorySaver`. When consequential actions trigger `interrupt()`, the graph pauses and checkpoints. Human approval resumes via `Command(resume=...)` without duplicate action dispatch.  
-**Consequences:** Clean separation of concerns, zero flaky test runs in CI, and 100% genuine LangGraph StateGraph execution in production.
+2. Implement environment-aware engine resolution: in normal application runtime (uvicorn/production), the orchestrator automatically binds to `GeminiDecisionAdapter` when `GEMINI_API_KEY` is configured; under `pytest` (`PYTEST_CURRENT_TEST`), it automatically selects `DeterministicMockDecisionAdapter`. When `DECISION_ENGINE=jev` and `TYPESAFE_API_KEY` is set, `JevDecisionAdapter` is selected.
+3. Genuine LangGraph Compilation: The orchestrator binds to the compiled `StateGraph` backed by `MemorySaver`. When consequential actions trigger `interrupt()`, the graph pauses and checkpoints. Human approval resumes via `Command(resume=...)` without duplicate action dispatch.
+4. **Jev SDK Verification (Milestone 10A):** `typesafe-sdk` v0.7.5 source-audited. `Content = str | Mapping[str, ContentValue | None] | Sequence[ContentValue | None] | Asset` — plain dict is valid. `SystemOneResponse` stores all answers in `answers: dict[str, Answer]`; `choices`, `nouls`, `scores`, `boxes` are `@cached_property` derived views. Existing `JevDecisionAdapter` correctly passes dict as `state` and reads `.choices`/`.nouls` correctly. Live test guarded by `@pytest.mark.skipif(not os.getenv("TYPESAFE_API_KEY"), ...)`.
+**Consequences:** Clean separation of concerns, zero flaky test runs in CI, and 100% genuine LangGraph StateGraph execution in production. Jev integration is live-ready pending API key provisioning.
