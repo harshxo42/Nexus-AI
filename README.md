@@ -1,9 +1,9 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-133%20passed%20%7C%2015%20skipped%20(offline)-brightgreen)
+![Tests](https://img.shields.io/badge/tests-135%20passed%20%7C%2015%20skipped%20(offline)-brightgreen)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
-![Playwright](https://img.shields.io/badge/Playwright-10%2F10%20Chromium%20E2E-orange)
+![Playwright](https://img.shields.io/badge/Playwright-11%2F11%20Chromium%20E2E-orange)
 ![Jev](https://img.shields.io/badge/Jev%20SDK-typesafe--sdk%200.7.5%20verified-blueviolet)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/YOUR_USERNAME/nexus-ai/actions/workflows/ci.yml/badge.svg)

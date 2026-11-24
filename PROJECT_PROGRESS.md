@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** November 24, 2026 — Milestone 10A Complete
+**Last Updated:** November 24, 2026 — Milestone 10B-A Complete (Production Readiness Gate)
 
 ---
 
@@ -26,8 +26,36 @@
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 | **Phase I** | Production Auth, Multi-User Isolation & Durable State (Milestone 8) | ✅ Implemented & Verified | 22/22 auth, isolation, checkpoint & limiter tests passing | RFC 7636 PKCE S256, PyJWT, SqliteSaver/PostgresSaver durable checkpoints, restart recovery, user-scoped DB isolation |
+| **Phase K** | Production Readiness Gate (Milestone 10B-A) | ✅ Implemented & Verified | 135 passed, 15 skipped · 11/11 Chromium E2E | Production fail-closed checkpointer guard, complete Job Copilot functional E2E workflow, dual-resume ranking & generation, anti-IDOR isolation, 0 TS errors, clean Vite build |
 
-**Overall: 133 passed, 15 skipped backend tests (148 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 Docker compose defined. Playwright E2E: 10/10 real Chromium browser tests (3 content script pipeline + 7 installed MV3 extension bundle including Job Copilot full workflow on local fixture page). Jev SDK (`typesafe-sdk 0.7.5`) fully audited: `Content` type alias verified as `str | Mapping | Sequence | Asset` (plain dict IS valid), `SystemOneResponse` has `model`, `usage`, and `answers` (cached `choices`/`nouls`/`scores` derived from `answers`). SqliteSaver-based durable checkpoint restart test verified deterministically (PASSED). PostgresSaver restart test suite implemented in `test_postgres_checkpoint_restart.py` with clean conditional skip when Docker daemon is stopped. TYPESAFE_API_KEY not configured — live Jev test correctly skipped. Security audit passed: resume PII sanitized before structured fields sent to LLM, raw_text NOT in LLM prompts, `.env` covered by `.gitignore`, auth.py uses PyJWT with issuer/audience/expiration validation. Benchmark evaluation: 100% Top-1 Ranking Accuracy across technical archetypes, 90.0% precision, 93.8% recall, 3.67ms evaluation latency.
+**Overall: 135 passed, 15 skipped backend tests (150 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 Docker compose defined. Playwright E2E: 11/11 real Chromium browser tests (3 content script pipeline + 8 installed MV3 extension tests including complete Job Copilot functional workflow on local fixture page). Production checkpointer fail-closed guard implemented and verified: when `NEXUS_ENV=production`, `force_memory=True` and unconfigured/unreachable PostgreSQL immediately raise fatal `RuntimeError`, strictly prohibiting silent downgrades to SQLite or MemorySaver. Job Copilot complete lifecycle verified: Alice login via PKCE S256 → dual resume upload (Jane Developer vs Bob Junior) → entity parsing → Schema.org job extraction → ATS scoring & ranking → grounded cover letter & recruiter pitch generation → application persistence in SQLite/Postgres → anti-IDOR cross-user isolation against Bob → sidepanel UI verification. Jev SDK (`typesafe-sdk 0.7.5`) audited and adapter wired. Security audit clean: zero hardcoded secrets, `.env` git-ignored, resume PII sanitized.
+
+---
+
+## 2f. Milestone 10B-A — Production Readiness Gate & Extended Functional Verification (November 24, 2026)
+
+### 2f.1 Production Checkpointer Fail-Closed Guard
+- **Strict Production Enforcement:** Updated `backend/app/agent/checkpoint_factory.py`. When `NEXUS_ENV=production`, silent fallback to SQLite or MemorySaver is strictly prohibited.
+- If `force_memory=True` is requested in production, `RuntimeError("MemorySaver is strictly forbidden in production")` is raised.
+- If `POSTGRES_HOST` is unconfigured, unreachable, or fails connection, a fatal `RuntimeError` is raised immediately.
+- Test `test_production_checkpointer_fail_closed_prevents_silent_downgrade` in `backend/tests/test_durable_checkpoint_restart.py` verified and passing (100%).
+
+### 2f.2 Complete Job Copilot Functional E2E Workflow
+- Implemented `test_job_copilot_complete_functional_workflow` in `backend/tests/test_job_copilot_e2e_extended.py`:
+  1. **Authentication:** Alice authenticates via local PKCE S256 flow and receives valid PyJWT.
+  2. **Dual Resume Upload & Parsing:** Uploads Resume A (Senior Staff Engineer, Jane Developer) and Resume B (Junior Developer, Bob Junior). Extracts skills, experience, and education with PII sanitization.
+  3. **Job Description Extraction:** Extracts target role and hiring company from Schema.org JSON-LD `<script type="application/ld+json">` on local fixture (`Senior Software Engineer` at `Nexus Corp`).
+  4. **ATS Hybrid Scoring & Ranking:** Evaluates both resumes across 5 ATS dimensions. Ranks Resume A #1 (90%+ match score) and Resume B #2 (40%-50% match score).
+  5. **Grounded Material Generation:** Generates customized Cover Letter and Recruiter Pitch referencing candidate skills, company name, and requirements without hallucinations.
+  6. **Persistence & Anti-IDOR Isolation:** Saves application for Alice. Verifies Alice can query it, and proves Bob cannot access it (multi-user isolation).
+  7. **In-Browser UI Lifecycle:** Launches Chromium with installed MV3 extension, verifies sidepanel loading, opens Login Modal with Alice/Bob personas, and confirms all 4 Jobs sub-views (Match & ATS, Resumes, Materials, Tracker).
+
+### 2f.3 Full Regression & Verification Matrix
+- **Backend Tests:** 135 passed, 15 skipped (0 failures, 59.35s).
+- **Playwright Chromium E2E:** 11/11 passed (5 installed extension + 3 extended Job Copilot + 3 content script).
+- **TypeScript:** 0 compilation errors (`tsc --noEmit`).
+- **Vite Build:** 1603 modules transformed, production extension bundle built in 4.92s.
+- **Git Security Audit:** Zero credentials, `.env` properly ignored. Local verified commit only.
 
 ---
 

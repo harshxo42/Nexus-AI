@@ -155,3 +155,32 @@ def test_durable_checkpoint_and_backend_restart_recovery():
     assert verify_res["verified"] is True
 
     conn2.close()
+
+
+def test_production_checkpointer_fail_closed_prevents_silent_downgrade(monkeypatch):
+    """
+    Task 2 requirement: Ensure production cannot silently downgrade from PostgreSQL to SQLite or MemorySaver.
+    When NEXUS_ENV=production, factory must raise RuntimeError if PostgreSQL is unavailable or if memory saver is requested.
+    """
+    from backend.app.agent.checkpoint_factory import get_durable_checkpointer
+
+    # 1. MemorySaver strictly forbidden in production
+    monkeypatch.setenv("NEXUS_ENV", "production")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        get_durable_checkpointer(force_memory=True)
+    assert "MemorySaver is strictly forbidden in production" in str(exc_info.value)
+
+    # 2. If PostgreSQL is unconfigured in production, must fail closed
+    monkeypatch.delenv("POSTGRES_HOST", raising=False)
+    with pytest.raises(RuntimeError) as exc_info2:
+        get_durable_checkpointer(force_memory=False)
+    assert "Production fail-closed" in str(exc_info2.value)
+
+    # 3. If PostgreSQL host is invalid or unreachable, must raise RuntimeError, never silently downgrade
+    monkeypatch.setenv("POSTGRES_HOST", "invalid.nonexistent.internal.host")
+    with pytest.raises(RuntimeError) as exc_info3:
+        get_durable_checkpointer(force_memory=False)
+    assert "Silent downgrade to SQLite or MemorySaver is strictly prohibited in production" in str(exc_info3.value)
+

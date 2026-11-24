@@ -1,6 +1,6 @@
 # Nexus AI — Project Roadmap
 
-**Last Updated:** November 2026 — Milestone 10A Complete
+**Last Updated:** November 2026 — Milestone 10B-A Complete (Production Readiness Gate)
 
 ## Legend
 
@@ -186,13 +186,14 @@
 | Phase G | Production Engineering | ✅ Mostly Complete (Auth, Security, 131 tests) |
 | Phase I | Multi-User Auth & Durable State | ✅ Implemented & Verified |
 | Phase J | Jev Integration | 🔴 SDK Verified; Pending API Key |
+| Phase K | Production Readiness Gate (10B-A) | ✅ Implemented & Verified |
 
-**Test coverage:** 133 passed, 15 skipped · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 7/7 installed extension + 3/3 content script = 10/10 · **Deployment:** Local only
+**Test coverage:** 135 passed, 15 skipped (150 total) · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 11/11 Chromium E2E (5 installed extension + 3 extended Job Copilot + 3 content script) · **Deployment:** Local only (fail-closed guard verified)
 
-### Immediate Next Steps (Milestone 10B)
+### Immediate Next Steps (Milestone 10B-B)
 
 1. 📊 Structured logging and OpenTelemetry tracing
 2. 🌐 Add Google OAuth 2.0 as a production provider
 3. 🔑 Activate Jev live integration when `TYPESAFE_API_KEY` is provided
-4. 🚀 Deploy backend to Railway / Render
+4. 🚀 Cloud staging / production deployment (Railway / Render)
 5. 🏪 Submit extension to Chrome Web Store

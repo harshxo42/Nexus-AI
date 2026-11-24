@@ -191,7 +191,7 @@ The check is applied to the **fully-resolved** URL after any redirects are follo
 
 ---
 
-## MV3 State Persistence Strategy
+## MV3 State Persistence & Durable Checkpointing Strategy
 
 MV3 service workers can be terminated by Chrome at any time and are restarted on demand. Nexus AI manages state across this lifecycle with two storage tiers:
 
@@ -203,6 +203,16 @@ MV3 service workers can be terminated by Chrome at any time and are restarted on
 **Rule of thumb:** anything a user would be frustrated to lose on browser restart goes in `local`; anything that should not persist between sessions (agent mid-task state) goes in `session`.
 
 The service worker restores its in-memory state from `chrome.storage.session` on each wake-up. If session storage is empty (browser restarted mid-task), the agent considers the task cancelled and informs the user via the side panel.
+
+### Backend Durable Checkpointing & Production Fail-Closed Policy
+
+- **Fail-Closed Production Checkpointer Guard:** When `NEXUS_ENV="production"`, `get_durable_checkpointer` enforces a strict fail-closed guarantee:
+  - `force_memory=True` raises a fatal `RuntimeError` (`MemorySaver is strictly forbidden in production`).
+  - Missing, invalid, or unreachable `POSTGRES_HOST` raises a fatal `RuntimeError` (`Production fail-closed: POSTGRES_HOST is not configured / failed to connect`).
+  - Silent downgrades to SQLite or MemorySaver in production are strictly forbidden.
+- **Durable Restart Recovery:** In development/staging, `SqliteSaver` provides durable file-backed persistence across backend crashes and service restarts. In production, official `PostgresSaver` guarantees state survival across container restarts.
+- **Atomic HITL State Machine:** Consequential actions pause at the `APPROVAL_REQUIRED` gate (`langgraph.types.interrupt`). State is persisted to the durable checkpointer before returning to the client. Upon approval, state is resumed via `Command(resume=...)`.
+- **Duplicate-Action Prevention:** Resumed actions and already-executed approvals cannot be re-executed, preventing duplicate transactions or double submissions.
 
 ---
 
@@ -217,6 +227,7 @@ The Job Copilot resume parser enforces strict PII sanitization before any extern
    - 16-digit CC-like patterns `(\d{4}[ -]?){3}\d{4}` → `[REDACTED-CARD]`
 4. **Structured extraction:** `extract_entities()` runs on the **sanitized** text, producing named fields (`candidate_name`, `skills`, `email`, `links`, `education`, `bullet_points`, `projects`).
 5. **LLM boundary:** `generator.py` receives only the structured **parsed fields dict**, NOT the raw or sanitized `raw_text`. Raw resume text is **never included in any LLM prompt**.
+6. **Zero-Auto-Submit Guarantee:** Nexus AI strictly forbids automatic submission of job applications. The Job Copilot assists with resume parsing, ATS scoring, and application material drafting, but explicitly requires human verification before any external submission.
 
 > [!IMPORTANT]
 > Even in `generate_custom()` mode, the `context` variable contains `resume_data` (a structured dict of parsed fields), not the raw file bytes or the sanitized raw text string. No resume raw content is sent to external AI services.
@@ -234,4 +245,4 @@ The Job Copilot resume parser enforces strict PII sanitization before any extern
 | **Pattern-based injection detection** | Heuristic only; a sufficiently crafted adversarial page could evade detection |
 | **Google OAuth pending** | Local `nexus-local-auth` dev personas (Alice & Bob) are the only active provider; Google OAuth is wired but not production-activated |
 | **Jev live integration pending** | `TYPESAFE_API_KEY` not configured; Jev adapter falls back to deterministic mock. Live calls require key from `https://typesafe.ai` |
-| **PostgreSQL checkpoint not Docker-verified** | Durable restart test verified via SqliteSaver. Full PostgreSQL restart requires Docker Desktop running |
+| **Docker Desktop headless pipe** | Named pipe requires interactive Windows session; production fail-closed guard verified via pytest monkeypatching |

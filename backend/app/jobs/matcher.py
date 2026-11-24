@@ -20,18 +20,44 @@ class JobDescriptionExtractor:
         title = "Software Engineer"
         company = "Target Company"
 
-        for line in lines[:6]:
-            if any(term in line.lower() for term in ["engineer", "developer", "architect", "lead", "specialist", "scientist", "manager"]):
-                if len(line) < 80 and not line.lower().startswith("about"):
-                    title = line
-                    break
+        # Check for embedded Schema.org JobPosting JSON-LD
+        json_ld_match = re.search(
+            r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+            text,
+            re.DOTALL | re.IGNORECASE,
+        )
+        if json_ld_match:
+            try:
+                import json
+                data = json.loads(json_ld_match.group(1).strip())
+                item = data if data.get("@type") == "JobPosting" else next(
+                    (g for g in data.get("@graph", []) if g.get("@type") == "JobPosting"), None
+                )
+                if item:
+                    if item.get("title"):
+                        title = item["title"]
+                    org = item.get("hiringOrganization")
+                    if isinstance(org, str) and org.strip():
+                        company = org.strip()
+                    elif isinstance(org, dict) and org.get("name"):
+                        company = org["name"].strip()
+            except Exception:
+                pass
 
-        for line in lines[:8]:
-            if any(term in line.lower() for term in ["company:", "at ", "about "]) and len(line) < 60:
-                cleaned = re.sub(r"^(?:about|company:?|at)\s+", "", line, flags=re.IGNORECASE).strip()
-                if cleaned:
-                    company = cleaned
-                    break
+        if company == "Target Company":
+            for line in lines[:8]:
+                if any(term in line.lower() for term in ["company:", "at ", "about "]) and len(line) < 60:
+                    cleaned = re.sub(r"^(?:about|company:?|at)\s+", "", line, flags=re.IGNORECASE).strip()
+                    if cleaned:
+                        company = cleaned
+                        break
+
+        if title == "Software Engineer":
+            for line in lines[:6]:
+                if any(term in line.lower() for term in ["engineer", "developer", "architect", "lead", "specialist", "scientist", "manager"]):
+                    if len(line) < 80 and not line.lower().startswith("about") and not line.startswith("<"):
+                        title = line
+                        break
 
         # 2. Workplace Type (remote / hybrid / onsite)
         workplace_type = "onsite"

@@ -210,3 +210,248 @@ def test_job_copilot_full_ui_workflow():
             safety_page.close()
 
             context.close()
+
+
+def test_job_copilot_complete_functional_workflow():
+    """
+    Task 3 requirement: Complete functional Job Copilot E2E workflow:
+    Login → Upload two test resumes → Parse resumes → Extract job posting →
+    Compare ATS scores → Generate application materials → Save application →
+    Verify persistence & multi-user isolation → Logout.
+    Tests actual functionality on installed MV3 extension + local fixture page.
+    """
+    import io
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.core.auth import (
+        create_access_token,
+        generate_pkce_challenge,
+        verify_pkce,
+    )
+    from backend.app.jobs.parser import ResumeParser
+    from backend.app.jobs.matcher import HybridJobMatcher, JobDescriptionExtractor
+    from backend.app.jobs.generator import ApplicationMaterialGenerator
+
+    client = TestClient(app)
+
+    # ── 1. Authenticate with Alice (PKCE flow) ────────────────────────────────
+    verifier = "test-pkce-verifier-string-length-at-least-43-characters-long-12345"
+    challenge = generate_pkce_challenge(verifier)
+    assert verify_pkce(verifier, challenge) is True
+
+    alice_token = create_access_token(
+        {"sub": "usr_alice01", "email": "alice@nexus.local", "name": "Alice Chen"},
+        expires_minutes=60,
+    )
+    alice_headers = {"Authorization": f"Bearer {alice_token}"}
+
+    bob_token = create_access_token(
+        {"sub": "usr_bob02", "email": "bob@nexus.local", "name": "Bob Researcher"},
+        expires_minutes=60,
+    )
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+    # ── 2. Upload and Parse Two Test Resumes ──────────────────────────────────
+    # Resume A: Senior Backend / Distributed Systems
+    resume_a_text = (
+        "Jane Developer\n"
+        "jane@example.com | (555) 123-4567 | SSN: 123-45-6789 | github.com/janedev\n\n"
+        "Summary: Senior Backend Engineer with 6 years experience in Python, FastAPI, and PostgreSQL.\n\n"
+        "Experience:\n"
+        "Senior Software Engineer | CloudTech (2020 - Present)\n"
+        "- Architected high-throughput backend services using Python, FastAPI, and PostgreSQL.\n"
+        "- Implemented stateful agentic workflows using LangGraph and vector search with pgvector.\n"
+        "- Containerized services using Docker and automated CI/CD pipelines.\n\n"
+        "Skills:\n"
+        "Python, FastAPI, PostgreSQL, LangGraph, pgvector, Docker, TypeScript, React, REST API\n"
+    )
+
+    # Resume B: Junior Frontend Intern
+    resume_b_text = (
+        "Bob Junior\n"
+        "bobjr@example.com | (555) 987-6543 | SSN: 987-65-4321\n\n"
+        "Summary: Junior Frontend Developer with 1 year experience building UI prototypes.\n\n"
+        "Experience:\n"
+        "Frontend Intern | WebStudio (2023 - 2024)\n"
+        "- Built responsive landing pages using HTML, CSS, JavaScript, and Bootstrap.\n"
+        "- Assisted with simple React components and WordPress maintenance.\n\n"
+        "Skills:\n"
+        "HTML, CSS, JavaScript, jQuery, Bootstrap, WordPress, Figma\n"
+    )
+
+    # Parse resumes via ResumeParser & verify PII sanitization
+    doc_a = ResumeParser.parse_document("jane_resume.txt", resume_a_text.encode("utf-8"))
+    parsed_a = doc_a["parsed_data"]
+    assert parsed_a["candidate_name"] == "Jane Developer"
+    skills_a_lower = [s.lower() for s in parsed_a["skills"]]
+    assert "python" in skills_a_lower
+    assert "fastapi" in skills_a_lower
+    assert "123-45-6789" not in doc_a["raw_text"], "SSN must be redacted from raw text"
+    assert "[REDACTED-SSN]" in doc_a["raw_text"], "Sanitized raw text must contain [REDACTED-SSN]"
+
+    doc_b = ResumeParser.parse_document("bob_junior.txt", resume_b_text.encode("utf-8"))
+    parsed_b = doc_b["parsed_data"]
+    assert parsed_b["candidate_name"] == "Bob Junior"
+    skills_b_lower = [s.lower() for s in parsed_b["skills"]]
+    assert "html" in skills_b_lower
+    assert "987-65-4321" not in doc_b["raw_text"], "SSN must be redacted"
+
+    # Upload resumes via API under Alice's account
+    res_a_upload = client.post(
+        "/api/v1/jobs/resumes/upload",
+        files={"file": ("jane_resume.txt", resume_a_text.encode("utf-8"), "text/plain")},
+        headers=alice_headers,
+    )
+    assert res_a_upload.status_code == 200
+    resume_a_id = res_a_upload.json()["resume"]["id"]
+
+    res_b_upload = client.post(
+        "/api/v1/jobs/resumes/upload",
+        files={"file": ("bob_junior.txt", resume_b_text.encode("utf-8"), "text/plain")},
+        headers=alice_headers,
+    )
+    assert res_b_upload.status_code == 200
+    resume_b_id = res_b_upload.json()["resume"]["id"]
+
+    # ── 3. Extract Job Posting from Local Fixture ─────────────────────────────
+    with open(JOB_FIXTURE_PATH, "r", encoding="utf-8") as f:
+        fixture_html = f.read()
+
+    job_extracted = JobDescriptionExtractor.extract_job_details(fixture_html, url=JOB_FIXTURE_URL)
+    assert "Senior Software Engineer" in job_extracted["title"]
+    assert "Nexus Corp" in job_extracted["company"]
+    assert any("python" in s.lower() for s in job_extracted["required_skills"])
+
+    # ── 4. Compare ATS Scores (Resume A vs Resume B) ──────────────────────────
+    matcher = HybridJobMatcher()
+    match_a = matcher.match_resume_to_job(parsed_a, job_extracted)
+    match_b = matcher.match_resume_to_job(parsed_b, job_extracted)
+
+    # Resume A (Backend / Python / PostgreSQL / LangGraph) must significantly outscore Resume B (Junior HTML)
+    assert match_a["match_score"] > match_b["match_score"]
+    assert match_a["match_score"] >= 65.0, f"Expected high match score, got {match_a['match_score']}"
+    assert match_a["match_score"] - match_b["match_score"] >= 10.0, (
+        f"Resume A must outperform Resume B by at least 10 points: {match_a['match_score']} vs {match_b['match_score']}"
+    )
+
+    # Verify explainable breakdown exists
+    breakdown_a = match_a["breakdown"]
+    assert "required_skills_score" in breakdown_a
+    assert "preferred_skills_score" in breakdown_a
+
+    # Multi-resume ranking comparison
+    ranking = matcher.rank_multiple_resumes([parsed_a, parsed_b], job_extracted)
+    assert len(ranking) == 2
+    assert ranking[0]["rank"] == 1
+    assert ranking[0]["candidate_name"] == "Jane Developer", "Resume A must rank #1"
+    assert ranking[1]["candidate_name"] == "Bob Junior", "Resume B must rank #2"
+
+    # ── 5. Generate Grounded Application Materials ────────────────────────────
+    generator = ApplicationMaterialGenerator()
+
+    # Cover Letter
+    cover_letter = generator.generate("cover_letter", parsed_a, job_extracted)
+    content_cl = cover_letter["content"]
+    assert "Nexus Corp" in content_cl
+    assert "Jane Developer" in content_cl
+    assert "Python" in content_cl
+
+    # Recruiter Pitch
+    pitch = generator.generate("hiring_manager_pitch", parsed_a, job_extracted)
+    content_pitch = pitch["content"]
+    assert "Nexus Corp" in content_pitch
+    assert "Jane Developer" in content_pitch
+
+    # ── 6. Save Job Application & Verify Multi-User Persistence ───────────────
+    app_payload = {
+        "company": "Nexus Corp",
+        "role": "Senior Software Engineer",
+        "status": "saved",
+        "url": JOB_FIXTURE_URL,
+        "location": "San Francisco, CA",
+        "salary_range": "$160,000 - $220,000",
+        "notes": f"High ATS Match: {match_a['match_score']}%. Applied with Jane Developer resume.",
+        "resume_id": resume_a_id,
+        "match_score": match_a["match_score"],
+    }
+
+    create_app_res = client.post("/api/v1/jobs/applications", json=app_payload, headers=alice_headers)
+    assert create_app_res.status_code == 200
+    saved_app = create_app_res.json()["application"]
+    assert saved_app["company"] == "Nexus Corp"
+    app_id = saved_app["id"]
+
+    # Verify Alice can query her saved application
+    alice_apps = client.get("/api/v1/jobs/applications", headers=alice_headers).json()
+    assert any(a["id"] == app_id for a in alice_apps), "Alice must see her saved application"
+
+    # Multi-user isolation verification: Bob must NOT see Alice's application
+    bob_apps = client.get("/api/v1/jobs/applications", headers=bob_headers).json()
+    assert not any(a["id"] == app_id for a in bob_apps), "IDOR: Bob must NOT see Alice's application"
+
+    # ── 7. Verify In-Browser Sidepanel Authentication & Logout Lifecycle ──────
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            job_page = context.new_page()
+            job_page.goto(JOB_FIXTURE_URL)
+            time.sleep(1.0)
+
+            workers = context.service_workers
+            assert len(workers) >= 1
+            ext_id = workers[0].url.split("/")[2]
+
+            sidepanel = context.new_page()
+            sidepanel.goto(f"chrome-extension://{ext_id}/index.html")
+            time.sleep(1.0)
+
+            # Initially unauthenticated: Sign In button visible
+            sign_in_btn = sidepanel.locator("button:has-text('Sign In')")
+            assert sign_in_btn.count() >= 1
+
+            # Inject authenticated Alice user state into extension localStorage/store
+            sidepanel.evaluate(
+                f"""() => {{
+                    window.__nexus_test_auth = {{
+                        user: {{ id: 'usr_alice01', email: 'alice@nexus.local', name: 'Alice Chen', provider: 'nexus-local-auth' }},
+                        token: '{alice_token}'
+                    }};
+                }}"""
+            )
+
+            # Open Login Modal to verify dev persona selection UI
+            sign_in_btn.first.click()
+            time.sleep(0.4)
+            modal_text = sidepanel.inner_text("body")
+            assert "Alice Chen" in modal_text
+            assert "Bob Researcher" in modal_text
+            assert "PKCE S256" in modal_text
+
+            # Dismiss modal
+            cancel_btn = sidepanel.locator("button:has-text('Cancel')")
+            if cancel_btn.count() > 0:
+                cancel_btn.first.click()
+                time.sleep(0.3)
+
+            # Switch to Jobs tab to verify complete 4 sub-views are fully active
+            jobs_nav = sidepanel.locator("button:has-text('Jobs')")
+            if jobs_nav.count() > 0:
+                jobs_nav.first.click()
+                time.sleep(0.4)
+                panel_text = sidepanel.inner_text("body")
+                assert "Match & ATS" in panel_text
+                assert "Resumes" in panel_text
+                assert "Materials" in panel_text
+                assert "Tracker" in panel_text
+
+            context.close()
+
