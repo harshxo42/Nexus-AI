@@ -60,6 +60,26 @@ class NexusAgentOrchestrator:
         self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
         self.active_sessions: Dict[str, AgentState] = {}
 
+    def close(self) -> None:
+        """Closes underlying checkpointer connection if supported."""
+        if hasattr(self, "checkpointer") and self.checkpointer is not None:
+            if hasattr(self.checkpointer, "close") and callable(self.checkpointer.close):
+                try:
+                    self.checkpointer.close()
+                except Exception:
+                    pass
+            elif hasattr(self.checkpointer, "conn") and hasattr(self.checkpointer.conn, "close"):
+                try:
+                    self.checkpointer.conn.close()
+                except Exception:
+                    pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
     def _get_thread_id(self, session_id: str, user_id: Optional[str] = None) -> str:
         """Constructs user-bound thread identifier to prevent cross-user checkpoint access."""
         if user_id and user_id not in ("anonymous", "legacy"):
@@ -366,13 +386,42 @@ class NexusAgentOrchestrator:
         }
 
     def cancel_session(self, session_id: str, user_id: str = "anonymous") -> Dict[str, Any]:
-        """Safely cancels an active agent session with ownership validation."""
+        """Safely cancels an active agent session with ownership validation and durable state persistence."""
         session_state = self.active_sessions.get(session_id)
+        if not session_state:
+            # Check if session exists in checkpointer across restarts
+            thread_id = self._get_thread_id(session_id, user_id)
+            snapshot = self.graph.get_state({"configurable": {"thread_id": thread_id}})
+            if snapshot and snapshot.values:
+                owner_id = snapshot.values.get("userId", user_id)
+                if user_id != "anonymous" and owner_id and owner_id not in ("anonymous", "legacy") and owner_id != user_id:
+                    return {"sessionId": session_id, "success": False, "status": "FORBIDDEN"}
+                session_state = AgentState(
+                    sessionId=session_id,
+                    userId=owner_id,
+                    goal=snapshot.values.get("goal", ""),
+                    url=snapshot.values.get("url", ""),
+                    title=snapshot.values.get("title", ""),
+                    status=snapshot.values.get("status", "INITIALIZED"),
+                )
+                self.active_sessions[session_id] = session_state
+
         if session_state:
             if session_state.userId and session_state.userId not in ("anonymous", "legacy"):
                 if user_id != "anonymous" and session_state.userId != user_id:
                     return {"sessionId": session_id, "success": False, "status": "FORBIDDEN"}
             session_state.status = "CANCELLED"
+
+            # Persist CANCELLED status into durable checkpointer (PostgreSQL/SQLite)
+            thread_id = self._get_thread_id(session_id, session_state.userId)
+            try:
+                self.graph.update_state(
+                    {"configurable": {"thread_id": thread_id}},
+                    {"status": "CANCELLED"},
+                )
+            except Exception as e:
+                logger.warning("Could not persist CANCELLED status to checkpointer: %s", e)
+
             return {"sessionId": session_id, "success": True, "status": "CANCELLED"}
         return {"sessionId": session_id, "success": False, "status": "NOT_FOUND"}
 

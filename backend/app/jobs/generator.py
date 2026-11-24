@@ -117,7 +117,7 @@ class ApplicationMaterialGenerator:
             )
             context = f"RESUME:\n{resume_data}\n\nJOB DESCRIPTION:\n{jd_data}"
             llm_resp = self.llm.chat(prompt, context)
-            if llm_resp.content and not llm_resp.raw_error:
+            if llm_resp.content and not llm_resp.raw_error and len(llm_resp.content) > 50 and company.lower() in llm_resp.content.lower():
                 return {
                     "material_type": "cover_letter",
                     "content": llm_resp.content,

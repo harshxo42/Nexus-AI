@@ -245,4 +245,4 @@ The Job Copilot resume parser enforces strict PII sanitization before any extern
 | **Pattern-based injection detection** | Heuristic only; a sufficiently crafted adversarial page could evade detection |
 | **Google OAuth pending** | Local `nexus-local-auth` dev personas (Alice & Bob) are the only active provider; Google OAuth is wired but not production-activated |
 | **Jev live integration pending** | `TYPESAFE_API_KEY` not configured; Jev adapter falls back to deterministic mock. Live calls require key from `https://typesafe.ai` |
-| **Docker Desktop headless pipe** | Named pipe requires interactive Windows session; production fail-closed guard verified via pytest monkeypatching |
+| **Live PostgreSQL & Redis Verified** | PostgresSaver restart & cancellation recovery fully verified on real PostgreSQL container |

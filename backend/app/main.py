@@ -47,7 +47,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"[Nexus AI] Agent orchestrator upgrade deferred: {e}")
 
-    yield
+    try:
+        yield
+    finally:
+        # Shutdown lifecycle: cleanly close durable checkpointer connections
+        try:
+            from backend.app.agent.checkpoint_factory import close_durable_checkpointer
+            close_durable_checkpointer()
+        except Exception as e:
+            logger.warning(f"[Nexus AI] Error during checkpointer shutdown: {e}")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

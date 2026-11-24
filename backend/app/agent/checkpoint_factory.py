@@ -22,6 +22,44 @@ from backend.app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+_active_postgres_cm: Optional[Any] = None
+
+
+def _register_active_postgres_saver(saver: Any, cm: Any) -> None:
+    """Tracks active PostgresSaver context manager and binds a close method to saver."""
+    global _active_postgres_cm
+    if _active_postgres_cm is not None and _active_postgres_cm is not cm:
+        try:
+            _active_postgres_cm.__exit__(None, None, None)
+        except Exception:
+            pass
+    _active_postgres_cm = cm
+
+    def _close_saver():
+        nonlocal cm
+        if cm is not None:
+            try:
+                cm.__exit__(None, None, None)
+            except Exception:
+                pass
+            cm = None
+
+    saver.close = _close_saver
+
+
+def close_durable_checkpointer() -> None:
+    """Closes any active PostgresSaver connection opened by the factory."""
+    global _active_postgres_cm
+    if _active_postgres_cm is not None:
+        try:
+            _active_postgres_cm.__exit__(None, None, None)
+            logger.info("[Nexus AI Checkpointer] Closed active PostgresSaver connection.")
+        except Exception as e:
+            logger.warning(f"[Nexus AI Checkpointer] Error closing PostgresSaver connection: {e}")
+        finally:
+            _active_postgres_cm = None
+
+
 def get_durable_checkpointer(
     force_memory: bool = False,
     sqlite_path: str = "nexus_checkpoints.db",
@@ -45,21 +83,26 @@ def get_durable_checkpointer(
                 "Production requires durable PostgreSQL checkpointing."
             )
 
-        postgres_host = getattr(settings, "POSTGRES_HOST", None)
-        if not postgres_host or not os.getenv("POSTGRES_HOST"):
+        env_host = os.getenv("POSTGRES_HOST")
+        if not env_host or not getattr(settings, "POSTGRES_HOST", None):
             raise RuntimeError(
                 "[Nexus AI Security] Production fail-closed: POSTGRES_HOST is not configured. "
                 "Silent downgrade to SQLite or MemorySaver is strictly prohibited in production."
             )
 
+        host = env_host
+        port = os.getenv("POSTGRES_PORT") or getattr(settings, "POSTGRES_PORT", 5432)
+        user = os.getenv("POSTGRES_USER") or getattr(settings, "POSTGRES_USER", "nexus_admin")
+        password = os.getenv("POSTGRES_PASSWORD") or getattr(settings, "POSTGRES_PASSWORD", "nexus_secure_pass")
+        db = os.getenv("POSTGRES_DB") or getattr(settings, "POSTGRES_DB", "nexus_db")
+
         try:
             from langgraph.checkpoint.postgres import PostgresSaver
-            conn_string = (
-                f"postgresql://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}"
-                f"@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}"
-            )
-            saver = PostgresSaver.from_conn_string(conn_string)
+            conn_string = f"postgresql://{user}:{password}@{host}:{port}/{db}"
+            cm = PostgresSaver.from_conn_string(conn_string)
+            saver = cm.__enter__()
             saver.setup()
+            _register_active_postgres_saver(saver, cm)
             logger.info("[Nexus AI Checkpointer] Initialized official PostgresSaver on PostgreSQL (Production).")
             return saver
         except Exception as e:
@@ -81,8 +124,10 @@ def get_durable_checkpointer(
                 f"@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}"
             )
             # Short connect timeout to detect if postgres is currently running
-            saver = PostgresSaver.from_conn_string(conn_string)
+            cm = PostgresSaver.from_conn_string(conn_string)
+            saver = cm.__enter__()
             saver.setup()
+            _register_active_postgres_saver(saver, cm)
             logger.info("[Nexus AI Checkpointer] Initialized official PostgresSaver on PostgreSQL.")
             return saver
         except Exception as e:

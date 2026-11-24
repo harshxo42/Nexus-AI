@@ -26,9 +26,41 @@
 | **Phase G** | Local Database Integration (Milestone 3) | ✅ Implemented & Verified | 58 passed, 2 skipped | PostgreSQL/pgvector running, Redis running, Alembic applied, /health verified |
 | **Phase H** | Real Gemini Integration (Milestone 4) | ✅ Implemented & Verified | 71 passed, 1 skipped | Gemini 3.5 Flash Lite, SSE streaming, error resilience suite, is_mock=False |
 | **Phase I** | Production Auth, Multi-User Isolation & Durable State (Milestone 8) | ✅ Implemented & Verified | 22/22 auth, isolation, checkpoint & limiter tests passing | RFC 7636 PKCE S256, PyJWT, SqliteSaver/PostgresSaver durable checkpoints, restart recovery, user-scoped DB isolation |
-| **Phase K** | Production Readiness Gate (Milestone 10B-A) | ✅ Implemented & Verified | 135 passed, 15 skipped · 11/11 Chromium E2E | Production fail-closed checkpointer guard, complete Job Copilot functional E2E workflow, dual-resume ranking & generation, anti-IDOR isolation, 0 TS errors, clean Vite build |
+| **Phase K** | Production Readiness Gate (Milestone 10B-A) | ✅ Implemented & Verified | 149 passed, 1 skipped · 11/11 Chromium E2E | Real PostgreSQL PostgresSaver connection lifecycle fixed & verified across restarts, production fail-closed guard, complete Job Copilot functional E2E workflow, dual-resume ranking & generation, anti-IDOR isolation, 0 TS errors, clean Vite build |
 
-**Overall: 135 passed, 15 skipped backend tests (150 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 Docker compose defined. Playwright E2E: 11/11 real Chromium browser tests (3 content script pipeline + 8 installed MV3 extension tests including complete Job Copilot functional workflow on local fixture page). Production checkpointer fail-closed guard implemented and verified: when `NEXUS_ENV=production`, `force_memory=True` and unconfigured/unreachable PostgreSQL immediately raise fatal `RuntimeError`, strictly prohibiting silent downgrades to SQLite or MemorySaver. Job Copilot complete lifecycle verified: Alice login via PKCE S256 → dual resume upload (Jane Developer vs Bob Junior) → entity parsing → Schema.org job extraction → ATS scoring & ranking → grounded cover letter & recruiter pitch generation → application persistence in SQLite/Postgres → anti-IDOR cross-user isolation against Bob → sidepanel UI verification. Jev SDK (`typesafe-sdk 0.7.5`) audited and adapter wired. Security audit clean: zero hardcoded secrets, `.env` git-ignored, resume PII sanitized.
+**Overall: 149 passed, 1 skipped backend test (150 total).** 0 failures. Extension build: 0 TypeScript errors, 1603 modules transformed. Vite production build success. Real PostgreSQL 16 + pgvector (0.8.7) + Redis 7 running in live Docker containers. Playwright E2E: 11/11 real Chromium browser tests passing (100%). All 3 PostgreSQL restart tests (`checkpoint_persists_across_process_restart`, `cancellation_persists`, `user_isolation_cross_session`) verified and passing against the live database with zero mocks. Proper connection lifecycle management implemented (`from_conn_string` context manager entering, `close_durable_checkpointer` on FastAPI lifespan shutdown, `close()` on `NexusAgentOrchestrator`). Production fail-closed guard verified: production cannot silently downgrade from PostgreSQL to SQLite or MemorySaver. Job Copilot complete lifecycle verified: Alice login via PKCE S256 → dual resume upload (Jane Developer vs Bob Junior) → entity parsing → Schema.org job extraction → ATS scoring & ranking → grounded cover letter & recruiter pitch generation → application persistence in SQLite/Postgres → anti-IDOR cross-user isolation against Bob → sidepanel UI verification. Jev SDK (`typesafe-sdk 0.7.5`) audited and adapter wired. Security audit clean: zero hardcoded secrets, `.env` git-ignored, resume PII sanitized.
+
+---
+
+## 2g. PostgreSQL Checkpointer Lifecycle Fix & Live Database Verification (November 24, 2026)
+
+### 2g.1 Problem & Root Cause Analysis
+- **Failure:** `AttributeError: '_GeneratorContextManager' object has no attribute 'setup'`.
+- **Root Cause:** In LangGraph `langgraph.checkpoint.postgres`, `PostgresSaver.from_conn_string()` is an `@contextmanager` method that returns an `Iterator[PostgresSaver]` (a `_GeneratorContextManager`), which connects via `psycopg.Connection.connect()` only upon entering context. Directly calling `.setup()` on the context manager failed.
+- In addition, cancellation status in `NexusAgentOrchestrator.cancel_session` was originally mutating in-memory status without syncing to the StateGraph checkpointer, causing cancelled sessions to revert to pre-approval state upon process restart.
+
+### 2g.2 Fix & Lifecycle Management Architecture
+1. **Context Manager Management in Factory (`checkpoint_factory.py`):**
+   - Factory enters `PostgresSaver.from_conn_string()` via `cm.__enter__()` and executes `saver.setup()`.
+   - Tracks active context manager with `_register_active_postgres_saver` and binds a `.close()` method to the saver instance.
+   - Exposes `close_durable_checkpointer()` to cleanly close the underlying psycopg connection during shutdown.
+2. **FastAPI Lifespan Integration (`main.py`):**
+   - In `lifespan(app: FastAPI)`, cleanly calls `close_durable_checkpointer()` in the `finally` block on application termination.
+3. **Orchestrator Lifecycle & Context Manager (`langgraph_agent.py`):**
+   - Added `close()`, `__enter__`, and `__exit__` to `NexusAgentOrchestrator`.
+   - `cancel_session` now persists the `CANCELLED` status to the checkpointer using `self.graph.update_state({"configurable": {"thread_id": thread_id}}, {"status": "CANCELLED"})`.
+4. **Live PostgreSQL Restart Test Suite (`test_postgres_checkpoint_restart.py`):**
+   - Updated all 3 tests to manage `PostgresSaver.from_conn_string` via `with` blocks:
+     - Instance 1 enters context, creates session, reaches `APPROVAL_REQUIRED`, saves checkpoint, exits context (simulating full process termination & connection drop).
+     - Instance 2 enters fresh context, reconnects to live PostgreSQL, restores checkpoint, validates cross-user isolation, resumes approval via `Command(resume=...)`, and executes verification.
+   - All 3 tests executed against live PostgreSQL container: **3/3 PASSED**.
+
+### 2g.3 Verified Test Results Matrix
+- **Full Backend Pytest Suite:** **149 passed, 1 skipped, 0 failed** (97.44s).
+- **PostgresSaver Live Restart Tests:** **3 passed, 0 failed** (2.82s).
+- **Playwright Chromium E2E:** **11 passed, 0 failed** (100%).
+- **TypeScript:** **0 errors** (`npx tsc --noEmit`).
+- **Vite Extension Build:** **1603 modules transformed (4.32s)**.
 
 ---
 

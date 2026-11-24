@@ -82,108 +82,110 @@ def test_postgres_saver_checkpoint_persists_across_process_restart():
     """
     from langgraph.checkpoint.postgres import PostgresSaver
 
-    # ── Server Instance 1 ────────────────────────────────────────────────────
-    saver1 = PostgresSaver.from_conn_string(POSTGRES_CONN_STRING)
-    saver1.setup()
-
-    orchestrator1 = NexusAgentOrchestrator(
-        engine=DeterministicMockDecisionAdapter(),
-        checkpointer=saver1,
-    )
-
     user_id = "usr_alice01"
-    sess = orchestrator1.create_session(
-        goal="Book airline ticket — PostgreSQL restart test",
-        url="https://airline-fixture.localhost/checkout",
-        title="Airline Checkout (Fixture)",
-        user_id=user_id,
-    )
-    session_id = sess["sessionId"]
+    session_id = None
+    action_id = None
 
-    step1 = orchestrator1.run_step(_make_step_payload(session_id), user_id=user_id)
+    # ── Server Instance 1 ────────────────────────────────────────────────────
+    with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver1:
+        saver1.setup()
 
-    # Must pause for approval because action is consequential
-    assert step1["status"] == "APPROVAL_REQUIRED", (
-        f"Expected APPROVAL_REQUIRED, got: {step1['status']}"
-    )
-    assert step1["success"] is True
-    action = step1["action"]
-    action_id = action["actionId"]
-    assert action["requiresApproval"] is True
+        orchestrator1 = NexusAgentOrchestrator(
+            engine=DeterministicMockDecisionAdapter(),
+            checkpointer=saver1,
+        )
 
-    # Checkpoint must exist in PostgreSQL before we destroy orchestrator1
-    cp1 = orchestrator1.get_checkpoint_state(session_id, user_id=user_id)
-    assert cp1 is not None, "Checkpoint not found in PostgreSQL before restart"
-    assert cp1["values"].get("action") is not None
+        sess = orchestrator1.create_session(
+            goal="Book airline ticket — PostgreSQL restart test",
+            url="https://airline-fixture.localhost/checkout",
+            title="Airline Checkout (Fixture)",
+            user_id=user_id,
+        )
+        session_id = sess["sessionId"]
 
-    # Simulate backend crash: destroy first orchestrator and saver completely
-    del orchestrator1
-    del saver1
+        step1 = orchestrator1.run_step(_make_step_payload(session_id), user_id=user_id)
+
+        # Must pause for approval because action is consequential
+        assert step1["status"] == "APPROVAL_REQUIRED", (
+            f"Expected APPROVAL_REQUIRED, got: {step1['status']}"
+        )
+        assert step1["success"] is True
+        action = step1["action"]
+        action_id = action["actionId"]
+        assert action["requiresApproval"] is True
+
+        # Checkpoint must exist in PostgreSQL before we destroy orchestrator1
+        cp1 = orchestrator1.get_checkpoint_state(session_id, user_id=user_id)
+        assert cp1 is not None, "Checkpoint not found in PostgreSQL before restart"
+        assert cp1["values"].get("action") is not None
+
+        orchestrator1.close()
+
+    # Instance 1 has exited its with-block: connection closed and orchestrator1 destroyed!
 
     # ── Server Instance 2 (fresh process, same PostgreSQL) ────────────────────
-    saver2 = PostgresSaver.from_conn_string(POSTGRES_CONN_STRING)
-    saver2.setup()
+    with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver2:
+        saver2.setup()
 
-    orchestrator2 = NexusAgentOrchestrator(
-        engine=DeterministicMockDecisionAdapter(),
-        checkpointer=saver2,
-    )
+        orchestrator2 = NexusAgentOrchestrator(
+            engine=DeterministicMockDecisionAdapter(),
+            checkpointer=saver2,
+        )
 
-    # Fresh orchestrator has empty in-memory state
-    assert session_id not in orchestrator2.active_sessions, (
-        "Session should NOT be in-memory on fresh orchestrator"
-    )
+        # Fresh orchestrator has empty in-memory state
+        assert session_id not in orchestrator2.active_sessions, (
+            "Session should NOT be in-memory on fresh orchestrator"
+        )
 
-    # ── 1. Session recovery from PostgreSQL checkpoint ───────────────────────
-    recovered = orchestrator2.get_session(session_id, user_id=user_id)
-    assert recovered is not None, "Session could not be recovered from PostgreSQL checkpoint"
-    assert recovered["sessionId"] == session_id
-    assert recovered["userId"] == user_id
+        # ── 1. Session recovery from PostgreSQL checkpoint ───────────────────────
+        recovered = orchestrator2.get_session(session_id, user_id=user_id)
+        assert recovered is not None, "Session could not be recovered from PostgreSQL checkpoint"
+        assert recovered["sessionId"] == session_id
+        assert recovered["userId"] == user_id
 
-    # ── 2. User isolation — wrong user cannot access session ─────────────────
-    wrong_user_session = orchestrator2.get_session(session_id, user_id="usr_bob02")
-    assert wrong_user_session is None, (
-        "IDOR FAILURE: wrong user recovered session that belongs to alice"
-    )
+        # ── 2. User isolation — wrong user cannot access session ─────────────────
+        wrong_user_session = orchestrator2.get_session(session_id, user_id="usr_bob02")
+        assert wrong_user_session is None, (
+            "IDOR FAILURE: wrong user recovered session that belongs to alice"
+        )
 
-    # ── 3. Checkpoint state recovery ─────────────────────────────────────────
-    cp2 = orchestrator2.get_checkpoint_state(session_id, user_id=user_id)
-    assert cp2 is not None
-    recovered_action = cp2["values"].get("action")
-    assert recovered_action is not None
-    assert recovered_action["actionId"] == action_id, (
-        f"Action ID mismatch: got {recovered_action['actionId']}, expected {action_id}"
-    )
+        # ── 3. Checkpoint state recovery ─────────────────────────────────────────
+        cp2 = orchestrator2.get_checkpoint_state(session_id, user_id=user_id)
+        assert cp2 is not None
+        recovered_action = cp2["values"].get("action")
+        assert recovered_action is not None
+        assert recovered_action["actionId"] == action_id, (
+            f"Action ID mismatch: got {recovered_action['actionId']}, expected {action_id}"
+        )
 
-    # ── 4. Approval resumption on fresh orchestrator ─────────────────────────
-    resume = orchestrator2.resume_approval(
-        session_id=session_id,
-        action_id=action_id,
-        approved=True,
-        user_id=user_id,
-    )
-    assert resume["status"] == "APPROVED"
-    assert resume["resumed"] is True
+        # ── 4. Approval resumption on fresh orchestrator ─────────────────────────
+        resume = orchestrator2.resume_approval(
+            session_id=session_id,
+            action_id=action_id,
+            approved=True,
+            user_id=user_id,
+        )
+        assert resume["status"] == "APPROVED"
+        assert resume["resumed"] is True
 
-    # ── 5. Post-approval verification ────────────────────────────────────────
-    verify = orchestrator2.verify_action(
-        {
-            "sessionId": session_id,
-            "actionId": action_id,
-            "actionType": "CLICK",
-            "success": True,
-            "executionTimeMs": 112,
-            "domChanged": True,
-            "verifiedStateChange": "BOOKING_CONFIRMED",
-        },
-        user_id=user_id,
-    )
-    assert verify["status"] == "VERIFIED"
-    assert verify["success"] is True
-    assert verify["verified"] is True
+        # ── 5. Post-approval verification ────────────────────────────────────────
+        verify = orchestrator2.verify_action(
+            {
+                "sessionId": session_id,
+                "actionId": action_id,
+                "actionType": "CLICK",
+                "success": True,
+                "executionTimeMs": 112,
+                "domChanged": True,
+                "verifiedStateChange": "BOOKING_CONFIRMED",
+            },
+            user_id=user_id,
+        )
+        assert verify["status"] == "VERIFIED"
+        assert verify["success"] is True
+        assert verify["verified"] is True
 
-    del orchestrator2
-    del saver2
+        orchestrator2.close()
 
 
 @SKIP_IF_NO_POSTGRES
@@ -194,51 +196,51 @@ def test_postgres_saver_cancellation_persists_across_restart():
     """
     from langgraph.checkpoint.postgres import PostgresSaver
 
-    saver1 = PostgresSaver.from_conn_string(POSTGRES_CONN_STRING)
-    saver1.setup()
-    orchestrator1 = NexusAgentOrchestrator(
-        engine=DeterministicMockDecisionAdapter(),
-        checkpointer=saver1,
-    )
-
     user_id = "usr_alice01"
-    sess = orchestrator1.create_session(
-        goal="Test cancellation persistence",
-        url="https://fixture.localhost/cancel-test",
-        title="Cancellation Fixture",
-        user_id=user_id,
-    )
-    session_id = sess["sessionId"]
+    session_id = None
 
-    # Run step to trigger approval
-    orchestrator1.run_step(_make_step_payload(session_id), user_id=user_id)
-
-    # Cancel the session
-    cancel_res = orchestrator1.cancel_session(session_id, user_id=user_id)
-    assert cancel_res.get("status") == "CANCELLED" or cancel_res.get("cancelled") is True
-
-    # Destroy orchestrator1
-    del orchestrator1
-    del saver1
-
-    # Fresh instance: session should be recoverable and show CANCELLED
-    saver2 = PostgresSaver.from_conn_string(POSTGRES_CONN_STRING)
-    saver2.setup()
-    orchestrator2 = NexusAgentOrchestrator(
-        engine=DeterministicMockDecisionAdapter(),
-        checkpointer=saver2,
-    )
-
-    recovered = orchestrator2.get_session(session_id, user_id=user_id)
-    # Cancelled session may return None or status=CANCELLED depending on impl
-    if recovered is not None:
-        status = recovered.get("status", "")
-        assert status in ("CANCELLED", "COMPLETE", "FAILED"), (
-            f"Cancelled session should not be active, got status: {status}"
+    # Instance 1: Create session, trigger approval, and cancel
+    with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver1:
+        saver1.setup()
+        orchestrator1 = NexusAgentOrchestrator(
+            engine=DeterministicMockDecisionAdapter(),
+            checkpointer=saver1,
         )
 
-    del orchestrator2
-    del saver2
+        sess = orchestrator1.create_session(
+            goal="Test cancellation persistence",
+            url="https://fixture.localhost/cancel-test",
+            title="Cancellation Fixture",
+            user_id=user_id,
+        )
+        session_id = sess["sessionId"]
+
+        # Run step to trigger approval
+        orchestrator1.run_step(_make_step_payload(session_id), user_id=user_id)
+
+        # Cancel the session
+        cancel_res = orchestrator1.cancel_session(session_id, user_id=user_id)
+        assert cancel_res.get("status") == "CANCELLED" or cancel_res.get("cancelled") is True
+
+        orchestrator1.close()
+
+    # Instance 1 destroyed. Instance 2: verify cancellation persisted in PostgreSQL
+    with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver2:
+        saver2.setup()
+        orchestrator2 = NexusAgentOrchestrator(
+            engine=DeterministicMockDecisionAdapter(),
+            checkpointer=saver2,
+        )
+
+        recovered = orchestrator2.get_session(session_id, user_id=user_id)
+        # Cancelled session may return None or status=CANCELLED depending on impl
+        if recovered is not None:
+            status = recovered.get("status", "")
+            assert status in ("CANCELLED", "COMPLETE", "FAILED"), (
+                f"Cancelled session should not be active, got status: {status}"
+            )
+
+        orchestrator2.close()
 
 
 @SKIP_IF_NO_POSTGRES
@@ -249,44 +251,43 @@ def test_postgres_saver_user_isolation_cross_session():
     """
     from langgraph.checkpoint.postgres import PostgresSaver
 
-    saver = PostgresSaver.from_conn_string(POSTGRES_CONN_STRING)
-    saver.setup()
-    orchestrator = NexusAgentOrchestrator(
-        engine=DeterministicMockDecisionAdapter(),
-        checkpointer=saver,
-    )
+    with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver:
+        saver.setup()
+        orchestrator = NexusAgentOrchestrator(
+            engine=DeterministicMockDecisionAdapter(),
+            checkpointer=saver,
+        )
 
-    alice_id = "usr_alice01"
-    bob_id = "usr_bob02"
+        alice_id = "usr_alice01"
+        bob_id = "usr_bob02"
 
-    # Alice creates and runs a session
-    sess = orchestrator.create_session(
-        goal="Alice's private agentic task",
-        url="https://fixture.localhost/alice",
-        title="Alice's Task (Fixture)",
-        user_id=alice_id,
-    )
-    session_id = sess["sessionId"]
-    step = orchestrator.run_step(_make_step_payload(session_id), user_id=alice_id)
-    action_id = step["action"]["actionId"]
+        # Alice creates and runs a session
+        sess = orchestrator.create_session(
+            goal="Alice's private agentic task",
+            url="https://fixture.localhost/alice",
+            title="Alice's Task (Fixture)",
+            user_id=alice_id,
+        )
+        session_id = sess["sessionId"]
+        step = orchestrator.run_step(_make_step_payload(session_id), user_id=alice_id)
+        action_id = step["action"]["actionId"]
 
-    # Bob must NOT be able to access, resume, or cancel Alice's session
-    bob_get = orchestrator.get_session(session_id, user_id=bob_id)
-    assert bob_get is None, "IDOR: Bob can read Alice's session"
+        # Bob must NOT be able to access, resume, or cancel Alice's session
+        bob_get = orchestrator.get_session(session_id, user_id=bob_id)
+        assert bob_get is None, "IDOR: Bob can read Alice's session"
 
-    bob_cp = orchestrator.get_checkpoint_state(session_id, user_id=bob_id)
-    assert bob_cp is None, "IDOR: Bob can read Alice's checkpoint"
+        bob_cp = orchestrator.get_checkpoint_state(session_id, user_id=bob_id)
+        assert bob_cp is None, "IDOR: Bob can read Alice's checkpoint"
 
-    bob_resume = orchestrator.resume_approval(
-        session_id=session_id,
-        action_id=action_id,
-        approved=True,
-        user_id=bob_id,
-    )
-    assert bob_resume.get("status") in (None, "FORBIDDEN", "NOT_FOUND") or \
-           bob_resume.get("error") is not None, (
-        f"IDOR: Bob resumed Alice's approval gate: {bob_resume}"
-    )
+        bob_resume = orchestrator.resume_approval(
+            session_id=session_id,
+            action_id=action_id,
+            approved=True,
+            user_id=bob_id,
+        )
+        assert bob_resume.get("status") in (None, "FORBIDDEN", "NOT_FOUND") or \
+               bob_resume.get("error") is not None, (
+            f"IDOR: Bob resumed Alice's approval gate: {bob_resume}"
+        )
 
-    del orchestrator
-    del saver
+        orchestrator.close()

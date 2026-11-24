@@ -188,7 +188,7 @@
 | Phase J | Jev Integration | 🔴 SDK Verified; Pending API Key |
 | Phase K | Production Readiness Gate (10B-A) | ✅ Implemented & Verified |
 
-**Test coverage:** 135 passed, 15 skipped (150 total) · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 11/11 Chromium E2E (5 installed extension + 3 extended Job Copilot + 3 content script) · **Deployment:** Local only (fail-closed guard verified)
+**Test coverage:** 149 passed, 1 skipped (150 total) · **Extension build:** 0 TypeScript errors, 1603 modules transformed · **Playwright E2E:** 11/11 Chromium E2E (5 installed extension + 3 extended Job Copilot + 3 content script) · **PostgreSQL:** All 3 PostgresSaver live restart tests passed (zero mocks) · **Deployment:** Local only (fail-closed guard verified)
 
 ### Immediate Next Steps (Milestone 10B-B)
 

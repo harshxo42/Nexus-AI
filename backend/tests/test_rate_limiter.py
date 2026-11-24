@@ -25,8 +25,10 @@ def test_health_check_exempt_from_rate_limits():
         assert res.status_code == 200
 
 
-def test_in_memory_rate_limiting_enforcement():
+def test_in_memory_rate_limiting_enforcement(monkeypatch):
     """Verify rate limiter returns 429 with Retry-After when threshold is breached."""
+    from backend.app.core.rate_limiter import RateLimiterMiddleware
+    monkeypatch.setattr(RateLimiterMiddleware, "_get_redis", lambda self: None)
     settings.TEST_FORCE_RATE_LIMIT = True
     target_path = "/api/v1/auth/token"
     limit = RATE_LIMITS.get(target_path, 20)
@@ -57,8 +59,10 @@ def test_in_memory_rate_limiting_enforcement():
             del IN_MEMORY_RATE_STORE[key]
 
 
-def test_in_memory_rate_limiting_window_sliding():
+def test_in_memory_rate_limiting_window_sliding(monkeypatch):
     """Verify older requests fall outside the sliding window."""
+    from backend.app.core.rate_limiter import RateLimiterMiddleware
+    monkeypatch.setattr(RateLimiterMiddleware, "_get_redis", lambda self: None)
     settings.TEST_FORCE_RATE_LIMIT = True
     target_path = "/api/v1/auth/token"
     limit = RATE_LIMITS.get(target_path, 20)

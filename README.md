@@ -1,6 +1,7 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-135%20passed%20%7C%2015%20skipped%20(offline)-brightgreen)
+![Tests](https://img.shields.io/badge/tests-149%20passed%20%7C%201%20skipped-brightgreen)
+![PostgreSQL](https://img.shields.io/badge/PostgresSaver-Live%20Restart%20Verified-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
 ![Playwright](https://img.shields.io/badge/Playwright-11%2F11%20Chromium%20E2E-orange)
