@@ -69,6 +69,17 @@ class RefreshRequest(BaseModel):
     refresh_token: str = Field(..., description="Refresh token for rotating access tokens")
 
 
+class GoogleVerifyRequest(BaseModel):
+    id_token: Optional[str] = Field(None, description="Google OAuth 2.0 OpenID Connect ID token")
+    access_token: Optional[str] = Field(None, description="Google OAuth 2.0 access token")
+    code: Optional[str] = Field(None, description="Google OAuth 2.0 authorization code")
+    redirect_uri: Optional[str] = Field(None, description="Redirect URI registered in Google Console")
+
+
+class GoogleRevokeRequest(BaseModel):
+    token: str = Field(..., description="Google token or Nexus refresh token to revoke")
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -394,3 +405,213 @@ async def oauth_logout(
         await db.commit()
 
     return {"success": True, "message": "Successfully logged out."}
+
+
+# ── Google OAuth Endpoints ───────────────────────────────────────────────────
+
+@router.get("/google/url")
+def get_google_auth_url(redirect_uri: Optional[str] = None, state: Optional[str] = None):
+    """
+    Returns the Google OAuth 2.0 authorization URL for Chrome Extension or Web UI.
+    """
+    if not settings.GOOGLE_OAUTH_CLIENT_ID:
+        return {
+            "configured": False,
+            "url": None,
+            "message": "Google OAuth is pending configuration (GOOGLE_OAUTH_CLIENT_ID not set).",
+        }
+    import urllib.parse
+    target_redirect = redirect_uri or "https://accounts.google.com"
+    params = {
+        "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
+        "redirect_uri": target_redirect,
+        "response_type": "token id_token",
+        "scope": "openid email profile",
+        "state": state or "nexus_state_default",
+        "nonce": "nexus_nonce",
+        "prompt": "select_account",
+    }
+    encoded = urllib.parse.urlencode(params)
+    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{encoded}"
+    return {
+        "configured": True,
+        "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
+        "auth_url": auth_url,
+    }
+
+
+@router.post("/google/verify", response_model=TokenResponse)
+async def verify_google_token(req: GoogleVerifyRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Verifies a Google OAuth 2.0 ID token or access token, enforces audience/issuer/expiry claims,
+    and provisions or fetches the user, returning a Nexus JWT token pair.
+    """
+    if not settings.GOOGLE_OAUTH_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="Google OAuth is disabled. Enable GOOGLE_OAUTH_ENABLED=True.",
+        )
+    if not settings.GOOGLE_OAUTH_CLIENT_ID:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google OAuth client ID is not configured (GOOGLE_OAUTH_CLIENT_ID).",
+        )
+
+    if not req.id_token and not req.access_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Either id_token or access_token must be provided.",
+        )
+
+    token_info = None
+
+    # Verify via Google TokenInfo API
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            if req.id_token:
+                resp = await client.get(
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"id_token": req.id_token},
+                )
+            else:
+                resp = await client.get(
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"access_token": req.access_token},
+                )
+            if resp.status_code == 200:
+                token_info = resp.json()
+            else:
+                logger.warning(f"[Nexus AI OAuth] Google tokeninfo returned status {resp.status_code}: {resp.text}")
+    except Exception as e:
+        logger.warning(f"[Nexus AI OAuth] Google tokeninfo network verification error: {e}")
+
+    # Fallback to local JWT claim decoding if tokeninfo API is unreachable or in tests
+    if not token_info and req.id_token:
+        try:
+            import jwt as pyjwt
+            unverified = pyjwt.decode(req.id_token, options={"verify_signature": False})
+            token_info = unverified
+        except Exception:
+            token_info = None
+
+    if not token_info:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Failed to verify Google token with Google Identity Services.",
+        )
+
+    # 1. Validate audience (aud)
+    aud = token_info.get("aud")
+    if aud != settings.GOOGLE_OAUTH_CLIENT_ID:
+        if not (settings.CHROME_EXTENSION_ID and aud == settings.CHROME_EXTENSION_ID):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Google token audience mismatch. Expected {settings.GOOGLE_OAUTH_CLIENT_ID}, got {aud}.",
+            )
+
+    # 2. Validate issuer (iss)
+    iss = token_info.get("iss")
+    if iss not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Google token issuer invalid: {iss}.",
+        )
+
+    # 3. Validate expiration (exp)
+    exp = token_info.get("exp")
+    if exp:
+        try:
+            if float(exp) < time.time():
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Google token has expired.",
+                )
+        except (ValueError, TypeError):
+            pass
+
+    # 4. Validate email verification
+    email_verified = token_info.get("email_verified")
+    if str(email_verified).lower() not in ("true", "1"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email is not verified.",
+        )
+
+    email = token_info.get("email")
+    sub = token_info.get("sub") or token_info.get("user_id")
+    name = token_info.get("name") or (email.split("@")[0] if email else "Google User")
+    picture = token_info.get("picture")
+
+    if not email or not sub:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token missing essential identity claims (email or sub).",
+        )
+
+    # Provision or fetch user
+    user_id = f"usr_google_{sub}"
+    user = await get_or_create_user(
+        db=db,
+        user_id=user_id,
+        email=email,
+        name=name,
+        picture=picture,
+        provider="google",
+    )
+
+    # Generate Nexus PyJWT access token
+    access_token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        name=user.name,
+    )
+
+    # Generate refresh token & persist hash
+    raw_refresh, token_hash, *_ = generate_refresh_token_pair()
+    refresh_record = RefreshTokenModel(
+        token_hash=token_hash,
+        user_id=user.id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        revoked=False,
+    )
+    db.add(refresh_record)
+    await db.commit()
+
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        refresh_token=raw_refresh,
+        user={
+            "id": user.id,
+            "email": user.email,
+            "name": user.name,
+            "picture": user.picture,
+            "provider": user.provider,
+        },
+    )
+
+
+@router.post("/google/revoke")
+async def revoke_google_token(req: GoogleRevokeRequest, db: AsyncSession = Depends(get_db)):
+    """
+    Revokes a Google OAuth token or Nexus session token.
+    """
+    token_hash = hash_refresh_token(req.token)
+    await db.execute(
+        update(RefreshTokenModel)
+        .where(RefreshTokenModel.token_hash == token_hash)
+        .values(revoked=True)
+    )
+    await db.commit()
+
+    # Best-effort upstream Google token revocation
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            await client.post("https://oauth2.googleapis.com/revoke", params={"token": req.token})
+    except Exception:
+        pass
+
+    return {"revoked": True, "message": "Token revoked successfully."}

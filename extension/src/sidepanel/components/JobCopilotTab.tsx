@@ -16,8 +16,9 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
+import { API_BASE } from '../../config';
 
-const BACKEND_BASE = 'http://localhost:8000/api/v1/jobs';
+const BACKEND_BASE = `${API_BASE}/jobs`;
 
 export const JobCopilotTab: React.FC = () => {
   const { pageContext, accessToken } = useNexusStore();

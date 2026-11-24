@@ -35,10 +35,17 @@ class Settings(BaseSettings):
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_DB: str = "nexus_db"
+    POSTGRES_SSL_MODE: Optional[str] = None  # 'require', 'verify-ca', 'verify-full', or None
     
     # Redis
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
+
+    # Chrome Extension
+    CHROME_EXTENSION_ID: Optional[str] = None
+
+    # Production overrides
+    ALLOW_MOCK_IN_PRODUCTION: bool = False
 
     # Authentication & JWT
     JWT_SECRET: str = "nexus_dev_super_secret_jwt_signing_key_32bytes_min_2026"
@@ -60,7 +67,71 @@ class Settings(BaseSettings):
     )
 
     @property
+    def is_production(self) -> bool:
+        return self.NEXUS_ENV.lower() == "production"
+
+    @property
+    def is_testing(self) -> bool:
+        import os
+        return self.NEXUS_ENV.lower() == "testing" or bool(os.getenv("PYTEST_CURRENT_TEST"))
+
+    @property
+    def is_development(self) -> bool:
+        return not self.is_production and not self.is_testing
+
+    @property
     def DATABASE_URL(self) -> str:
-        return f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        base = f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        if self.POSTGRES_SSL_MODE:
+            base += f"?ssl={self.POSTGRES_SSL_MODE}"
+        return base
+
+    def validate_production(self) -> None:
+        """
+        Production Readiness Guard:
+        Validates required configuration before allowing production startup.
+        Fails fast if critical secrets or production services are misconfigured.
+        """
+        if not self.is_production:
+            return
+
+        # 1. Reject default dev JWT secret
+        if self.JWT_SECRET == "nexus_dev_super_secret_jwt_signing_key_32bytes_min_2026":
+            raise ValueError(
+                "[Nexus AI Security] Critical: Default development JWT_SECRET cannot be used in production. "
+                "Configure a secure, random 256-bit secret via JWT_SECRET environment variable."
+            )
+
+        # 2. Enforce OAUTH_DEV_MODE=False in production
+        if self.OAUTH_DEV_MODE:
+            raise ValueError(
+                "[Nexus AI Security] Critical: OAUTH_DEV_MODE must be False in production to prevent dev persona bypass."
+            )
+
+        # 3. Enforce DEBUG=False
+        if self.DEBUG:
+            raise ValueError(
+                "[Nexus AI Security] Critical: DEBUG must be False in production."
+            )
+
+        # 4. Enforce non-mock AI Provider unless explicitly overridden
+        if self.AI_PROVIDER == "mock" and not self.ALLOW_MOCK_IN_PRODUCTION:
+            raise ValueError(
+                "[Nexus AI Security] Production error: AI_PROVIDER is set to 'mock'. "
+                "Production requires a live AI provider (e.g. 'gemini'). "
+                "Set ALLOW_MOCK_IN_PRODUCTION=True only if staging mock testing is intended."
+            )
+
+        # 5. Ensure PostgreSQL host is configured
+        if not self.POSTGRES_HOST:
+            raise ValueError(
+                "[Nexus AI Security] Production error: POSTGRES_HOST is not configured."
+            )
+
+        # 6. Ensure Redis host is configured
+        if not self.REDIS_HOST:
+            raise ValueError(
+                "[Nexus AI Security] Production error: REDIS_HOST is not configured."
+            )
 
 settings = Settings()

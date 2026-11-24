@@ -291,3 +291,147 @@ def test_postgres_saver_user_isolation_cross_session():
         )
 
         orchestrator.close()
+
+
+@SKIP_IF_NO_POSTGRES
+def test_postgres_saver_genuine_subprocess_restart():
+    """
+    Genuine OS Process Boundary Restart Verification.
+    Runs Subprocess A to reach HITL approval gate and save checkpoint to PostgreSQL.
+    Subprocess A exits completely (PID terminates, memory/sockets cleared).
+    Subprocess B starts as a completely fresh OS process, connects to the same PostgreSQL,
+    recovers the checkpoint across process boundaries, enforces IDOR, and completes the action.
+    """
+    import sys
+    import subprocess
+    import json
+
+    # Script for Subprocess A: Create session & reach approval gate
+    script_a = """
+import sys
+from langgraph.checkpoint.postgres import PostgresSaver
+from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
+from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
+from backend.tests.test_postgres_checkpoint_restart import POSTGRES_CONN_STRING, _make_step_payload
+
+user_id = "usr_alice_subprocess"
+with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver:
+    saver.setup()
+    orchestrator = NexusAgentOrchestrator(
+        engine=DeterministicMockDecisionAdapter(),
+        checkpointer=saver,
+    )
+    sess = orchestrator.create_session(
+        goal="Subprocess restart purchase ticket",
+        url="https://airline-subprocess.localhost/checkout",
+        title="Subprocess Airline Checkout",
+        user_id=user_id,
+    )
+    session_id = sess["sessionId"]
+    step1 = orchestrator.run_step(_make_step_payload(session_id), user_id=user_id)
+    assert step1["status"] == "APPROVAL_REQUIRED", f"Unexpected status: {step1['status']}"
+    action_id = step1["action"]["actionId"]
+    orchestrator.close()
+
+# Emit output for parent process
+print(f"SESSION_ID:{session_id}")
+print(f"ACTION_ID:{action_id}")
+"""
+
+    res_a = subprocess.run(
+        [sys.executable, "-c", script_a],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=str(os.getcwd()),
+    )
+    assert res_a.returncode == 0, f"Subprocess A failed with error: {res_a.stderr}\nOutput: {res_a.stdout}"
+
+    session_id = None
+    action_id = None
+    for line in res_a.stdout.splitlines():
+        if line.startswith("SESSION_ID:"):
+            session_id = line.split(":", 1)[1].strip()
+        elif line.startswith("ACTION_ID:"):
+            action_id = line.split(":", 1)[1].strip()
+
+    assert session_id is not None, "Subprocess A did not output session_id"
+    assert action_id is not None, "Subprocess A did not output action_id"
+
+    # Script for Subprocess B: Recover from PostgreSQL, verify IDOR, resume approval
+    script_b = f"""
+import sys
+from langgraph.checkpoint.postgres import PostgresSaver
+from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
+from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
+from backend.tests.test_postgres_checkpoint_restart import POSTGRES_CONN_STRING
+
+user_id = "usr_alice_subprocess"
+session_id = "{session_id}"
+action_id = "{action_id}"
+
+with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver:
+    saver.setup()
+    orchestrator = NexusAgentOrchestrator(
+        engine=DeterministicMockDecisionAdapter(),
+        checkpointer=saver,
+    )
+
+    # 1. In-memory state must be empty on fresh OS process
+    assert session_id not in orchestrator.active_sessions
+
+    # 2. Recover session from PostgreSQL
+    recovered = orchestrator.get_session(session_id, user_id=user_id)
+    assert recovered is not None, "Failed to recover session from PostgreSQL in Subprocess B"
+    assert recovered["sessionId"] == session_id
+    assert recovered["userId"] == user_id
+
+    # 3. IDOR Protection: Bob cannot access Alice's session in Subprocess B
+    wrong_user = orchestrator.get_session(session_id, user_id="usr_bob_subprocess")
+    assert wrong_user is None, "IDOR check failed: wrong user recovered session"
+
+    # 4. Checkpoint state recovery
+    cp = orchestrator.get_checkpoint_state(session_id, user_id=user_id)
+    assert cp is not None, "Failed to retrieve checkpoint state in Subprocess B"
+    assert cp["values"]["action"]["actionId"] == action_id
+
+    # 5. Resume approval
+    resume = orchestrator.resume_approval(
+        session_id=session_id,
+        action_id=action_id,
+        approved=True,
+        user_id=user_id,
+    )
+    assert resume["status"] == "APPROVED"
+    assert resume["resumed"] is True
+
+    # 6. Verify action completion
+    verify = orchestrator.verify_action(
+        {{
+            "sessionId": session_id,
+            "actionId": action_id,
+            "actionType": "CLICK",
+            "success": True,
+            "executionTimeMs": 99,
+            "domChanged": True,
+            "verifiedStateChange": "BOOKING_CONFIRMED",
+        }},
+        user_id=user_id,
+    )
+    assert verify["status"] == "VERIFIED"
+    assert verify["success"] is True
+
+    orchestrator.close()
+
+print("SUBPROCESS_B_SUCCESS")
+"""
+
+    res_b = subprocess.run(
+        [sys.executable, "-c", script_b],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        cwd=str(os.getcwd()),
+    )
+    assert res_b.returncode == 0, f"Subprocess B failed with error: {res_b.stderr}\nOutput: {res_b.stdout}"
+    assert "SUBPROCESS_B_SUCCESS" in res_b.stdout

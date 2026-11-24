@@ -11,6 +11,7 @@ import { LoginModal } from './components/LoginModal';
 import { useNexusStore } from './store/useNexusStore';
 import { MessageSquare, Bot, Database, Briefcase, Layers } from 'lucide-react';
 import { BrowserActionIntent, InteractiveElement } from '../types/messages';
+import { BACKEND_URL, API_BASE } from '../config';
 
 export const App: React.FC = () => {
   const {
@@ -45,7 +46,7 @@ export const App: React.FC = () => {
     let res = await fetch(url, { ...options, headers });
     if (res.status === 401 && useNexusStore.getState().refreshToken) {
       try {
-        const refreshRes = await fetch('http://localhost:8000/api/v1/auth/refresh', {
+        const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -147,7 +148,7 @@ export const App: React.FC = () => {
     }
 
     // Check backend health
-    fetch('http://localhost:8000/health')
+    fetch(`${BACKEND_URL}/health`)
       .then((res) => {
         if (res.ok) setBackendConnected(true);
       })
@@ -330,7 +331,7 @@ export const App: React.FC = () => {
 
     // Report verification to backend
     try {
-      await authFetch('http://localhost:8000/api/v1/agent/verify', {
+      await authFetch(`${API_BASE}/agent/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -366,7 +367,7 @@ export const App: React.FC = () => {
 
     // 1. Initialize session on backend
     try {
-      const sessRes = await authFetch('http://localhost:8000/api/v1/agent/session', {
+      const sessRes = await authFetch(`${API_BASE}/agent/session`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -415,7 +416,7 @@ export const App: React.FC = () => {
     });
 
     try {
-      const stepRes = await authFetch('http://localhost:8000/api/v1/agent/step', {
+      const stepRes = await authFetch(`${API_BASE}/agent/step`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -507,7 +508,7 @@ export const App: React.FC = () => {
 
     if (currentSessionId) {
       try {
-        await authFetch('http://localhost:8000/api/v1/agent/approval', {
+        await authFetch(`${API_BASE}/agent/approval`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -532,7 +533,7 @@ export const App: React.FC = () => {
 
     if (currentSessionId && action) {
       try {
-        await authFetch('http://localhost:8000/api/v1/agent/approval', {
+        await authFetch(`${API_BASE}/agent/approval`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -550,7 +551,7 @@ export const App: React.FC = () => {
   const handleCancelAgentWorkflow = async () => {
     if (currentSessionId) {
       try {
-        await authFetch('http://localhost:8000/api/v1/agent/cancel', {
+        await authFetch(`${API_BASE}/agent/cancel`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sessionId: currentSessionId }),

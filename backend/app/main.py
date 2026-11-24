@@ -1,17 +1,7 @@
 from contextlib import asynccontextmanager
 import logging
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from backend.app.core.config import settings
-from backend.app.core.rate_limiter import RateLimiterMiddleware
-from backend.app.api.v1.router import api_router
-from backend.app.db.session import init_db
-
-logger = logging.getLogger(__name__)
-
-from contextlib import asynccontextmanager
-import logging
-from fastapi import FastAPI
+from fastapi import FastAPI, status as http_status
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.core.config import settings
 from backend.app.core.rate_limiter import RateLimiterMiddleware
@@ -22,6 +12,13 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Enforce strict production configuration validation at boot
+    try:
+        settings.validate_production()
+    except Exception as e:
+        logger.error(f"[Nexus AI Security] Startup aborted due to configuration error: {e}")
+        raise
+
     try:
         await init_db()
     except Exception as e:
@@ -69,10 +66,14 @@ app = FastAPI(
 # Configure Rate Limiting Middleware
 app.add_middleware(RateLimiterMiddleware)
 
-# Configure CORS for Extension and Web dashboards
+# Configure CORS: In production, disallow wildcards when credentials are enabled
+cors_origins = list(settings.CORS_ORIGINS)
+if settings.is_production and "*" in cors_origins:
+    cors_origins = [o for o in cors_origins if o != "*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -94,6 +95,48 @@ def health_check():
             "openai": bool(settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip()),
         },
     }
+
+# Readiness Probe Endpoint for Kubernetes / Cloud Platforms
+@app.get("/ready", tags=["Health"])
+async def readiness_check():
+    """Readiness probe checking database connectivity and Redis."""
+    db_status = "unknown"
+    redis_status = "unknown"
+    try:
+        from backend.app.db.session import async_session_factory
+        from sqlalchemy import text
+        async with async_session_factory() as session:
+            await session.execute(text("SELECT 1"))
+        db_status = "healthy"
+    except Exception as e:
+        db_status = f"unhealthy: {str(e)}"
+
+    try:
+        from backend.app.core.rate_limiter import redis_client
+        if redis_client:
+            pong = await redis_client.ping()
+            redis_status = "healthy" if pong else "unresponsive"
+        else:
+            redis_status = "in-memory (fallback active)"
+    except Exception as e:
+        redis_status = f"unhealthy: {str(e)}"
+
+    is_ready = db_status == "healthy"
+    if not is_ready:
+        return JSONResponse(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "status": "not_ready",
+                "database": db_status,
+                "redis": redis_status,
+            },
+        )
+    return {
+        "status": "ready",
+        "database": db_status,
+        "redis": redis_status,
+    }
+
 
 # Mount API v1
 app.include_router(api_router, prefix=settings.API_V1_STR)

@@ -26,7 +26,7 @@ _active_postgres_cm: Optional[Any] = None
 
 
 def _register_active_postgres_saver(saver: Any, cm: Any) -> None:
-    """Tracks active PostgresSaver context manager and binds a close method to saver."""
+    """Tracks active PostgresSaver context manager and binds an idempotent close method to saver."""
     global _active_postgres_cm
     if _active_postgres_cm is not None and _active_postgres_cm is not cm:
         try:
@@ -36,28 +36,32 @@ def _register_active_postgres_saver(saver: Any, cm: Any) -> None:
     _active_postgres_cm = cm
 
     def _close_saver():
+        global _active_postgres_cm
         nonlocal cm
         if cm is not None:
+            active_cm = cm
+            cm = None
+            if _active_postgres_cm is active_cm:
+                _active_postgres_cm = None
             try:
-                cm.__exit__(None, None, None)
+                active_cm.__exit__(None, None, None)
             except Exception:
                 pass
-            cm = None
 
     saver.close = _close_saver
 
 
 def close_durable_checkpointer() -> None:
-    """Closes any active PostgresSaver connection opened by the factory."""
+    """Closes any active PostgresSaver connection opened by the factory (idempotent & double-close safe)."""
     global _active_postgres_cm
     if _active_postgres_cm is not None:
+        cm_to_close = _active_postgres_cm
+        _active_postgres_cm = None
         try:
-            _active_postgres_cm.__exit__(None, None, None)
+            cm_to_close.__exit__(None, None, None)
             logger.info("[Nexus AI Checkpointer] Closed active PostgresSaver connection.")
         except Exception as e:
             logger.warning(f"[Nexus AI Checkpointer] Error closing PostgresSaver connection: {e}")
-        finally:
-            _active_postgres_cm = None
 
 
 def get_durable_checkpointer(

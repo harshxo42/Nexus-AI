@@ -307,3 +307,113 @@ def test_extract_user_id_helper():
     mock_user = UserModel(id="usr_custom_99", email="custom@nexus.ai", name="Custom User")
     assert extract_user_id(mock_user) == "usr_custom_99"
     assert extract_user_id(None, default="usr_alice01") == "usr_alice01"
+
+
+def test_google_auth_url_endpoint():
+    """Verify GET /api/v1/auth/google/url returns properly formatted URL when client ID is configured."""
+    with patch.object(settings, "GOOGLE_OAUTH_CLIENT_ID", "test-client-id-123.apps.googleusercontent.com"):
+        res = client.get("/api/v1/auth/google/url?redirect_uri=https://nexus.test/callback")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["configured"] is True
+        assert "test-client-id-123" in data["auth_url"]
+        assert "redirect_uri=https%3A%2F%2Fnexus.test%2Fcallback" in data["auth_url"]
+
+
+def test_google_auth_disabled_fails_closed():
+    """Verify POST /api/v1/auth/google/verify returns 501 when GOOGLE_OAUTH_ENABLED is False."""
+    with patch.object(settings, "GOOGLE_OAUTH_ENABLED", False):
+        res = client.post(
+            "/api/v1/auth/google/verify",
+            json={"id_token": "simulated_id_token"},
+        )
+        assert res.status_code == 501
+        assert "disabled" in res.json()["detail"].lower()
+
+
+def test_google_auth_token_claims_validation():
+    """Verify POST /api/v1/auth/google/verify enforces aud, iss, exp, and email_verified claims."""
+    client_id = "test-client-id-123.apps.googleusercontent.com"
+    test_secret = "test_signing_secret_at_least_32_bytes_long_12345"
+    with patch.object(settings, "GOOGLE_OAUTH_ENABLED", True), \
+         patch.object(settings, "GOOGLE_OAUTH_CLIENT_ID", client_id):
+
+        # 1. Reject invalid audience
+        bad_aud_token = jwt.encode(
+            {"aud": "wrong-client-id", "iss": "accounts.google.com", "exp": time.time() + 3600, "email_verified": True, "email": "user@google.com", "sub": "12345"},
+            test_secret,
+            algorithm="HS256"
+        )
+        res_bad_aud = client.post("/api/v1/auth/google/verify", json={"id_token": bad_aud_token})
+        assert res_bad_aud.status_code == 401
+        assert "audience" in res_bad_aud.json()["detail"].lower()
+
+        # 2. Reject unverified email
+        unverified_email_token = jwt.encode(
+            {"aud": client_id, "iss": "accounts.google.com", "exp": time.time() + 3600, "email_verified": False, "email": "unverified@google.com", "sub": "12345"},
+            test_secret,
+            algorithm="HS256"
+        )
+        res_unverified = client.post("/api/v1/auth/google/verify", json={"id_token": unverified_email_token})
+        assert res_unverified.status_code == 401
+        assert "verified" in res_unverified.json()["detail"].lower()
+
+        # 3. Reject invalid issuer
+        bad_iss_token = jwt.encode(
+            {"aud": client_id, "iss": "evil-issuer.com", "exp": time.time() + 3600, "email_verified": True, "email": "user@evil.com", "sub": "12345"},
+            test_secret,
+            algorithm="HS256"
+        )
+        res_bad_iss = client.post("/api/v1/auth/google/verify", json={"id_token": bad_iss_token})
+        assert res_bad_iss.status_code == 401
+        assert "issuer" in res_bad_iss.json()["detail"].lower()
+
+        # 4. Success on valid claims
+        valid_token = jwt.encode(
+            {"aud": client_id, "iss": "accounts.google.com", "exp": time.time() + 3600, "email_verified": True, "email": "valid.user@nexus.test", "sub": "987654321", "name": "Valid User"},
+            test_secret,
+            algorithm="HS256"
+        )
+        res_valid = client.post("/api/v1/auth/google/verify", json={"id_token": valid_token})
+        assert res_valid.status_code == 200
+        token_data = res_valid.json()
+        assert "access_token" in token_data
+        assert token_data["user"]["email"] == "valid.user@nexus.test"
+        assert token_data["user"]["provider"] == "google"
+
+
+def test_readiness_probe_endpoint():
+    """Verify /ready probe checks DB and Redis status."""
+    res = client.get("/ready")
+    assert res.status_code in (200, 503)
+    data = res.json()
+    assert "status" in data
+    assert "database" in data
+    assert "redis" in data
+
+
+def test_production_config_validation_enforces_security():
+    """Verify validate_production fails if production settings are insecure."""
+    # Test default JWT secret failure
+    with patch.object(settings, "NEXUS_ENV", "production"):
+        with patch.object(settings, "JWT_SECRET", "nexus_dev_super_secret_jwt_signing_key_32bytes_min_2026"):
+            with pytest.raises(ValueError) as exc:
+                settings.validate_production()
+            assert "JWT_SECRET" in str(exc.value)
+
+        # Test OAUTH_DEV_MODE failure in prod
+        with patch.object(settings, "JWT_SECRET", "super_secure_production_secret_key_random_2026_xyz"), \
+             patch.object(settings, "OAUTH_DEV_MODE", True):
+            with pytest.raises(ValueError) as exc:
+                settings.validate_production()
+            assert "OAUTH_DEV_MODE" in str(exc.value)
+
+        # Test mock AI provider failure in prod
+        with patch.object(settings, "JWT_SECRET", "super_secure_production_secret_key_random_2026_xyz"), \
+             patch.object(settings, "OAUTH_DEV_MODE", False), \
+             patch.object(settings, "DEBUG", False), \
+             patch.object(settings, "AI_PROVIDER", "mock"), \
+             patch.object(settings, "ALLOW_MOCK_IN_PRODUCTION", False):
+            with pytest.raises(ValueError) as exc:
+                settings.validate_production()
+            assert "AI_PROVIDER" in str(exc.value)

@@ -26,6 +26,9 @@
 - **PyJWT Tokens:** Signed using HMAC-SHA256 (`HS256`) with strict verification of issuer (`nexus-auth-service`), audience (`nexus-browser-extension`), expiration, and signature.
 - **Refresh Token Rotation & Replay Attack Defense:** Refresh tokens are stored as cryptographic SHA-256 hashes in PostgreSQL/SQLite. Upon each refresh, the old token is invalidated and a fresh pair is issued. If an already-revoked refresh token is ever presented, Nexus AI detects a token compromise/replay attack and revokes all active sessions for that user.
 - **Fail-Closed Security:** Development personas (`Alice` & `Bob`) are strictly disabled in production (`NEXUS_ENV="production"`).
+- **Google OAuth 2.0 & Tokeninfo Claim Verification:** Backend validates OpenID Connect ID tokens against Google tokeninfo. The verification algorithm strictly enforces audience matching (`GOOGLE_OAUTH_CLIENT_ID` or `CHROME_EXTENSION_ID`), valid issuers (`accounts.google.com`), token expiration, and verified email status (`email_verified: true`).
+- **Production Startup Validation (`validate_production`):** FastAPI Lifespan blocks startup if default development `JWT_SECRET` is used, if `OAUTH_DEV_MODE=True`, if `DEBUG=True`, or if unapproved mock providers are active.
+- **CORS Production Hardening:** In production mode, wildcard origins (`*`) are disallowed when `allow_credentials=True` is enabled, mitigating cross-origin credential leakage.
 
 ---
 

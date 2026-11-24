@@ -12,8 +12,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
-
-const BACKEND_URL = 'http://localhost:8000';
+import { BACKEND_URL } from '../../config';
 
 interface SavedDocument {
   id: number;

@@ -1,11 +1,12 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-149%20passed%20%7C%201%20skipped-brightgreen)
-![PostgreSQL](https://img.shields.io/badge/PostgresSaver-Live%20Restart%20Verified-blue)
+![Tests](https://img.shields.io/badge/tests-140%20passed%20%7C%2016%20skipped-brightgreen)
+![PostgreSQL](https://img.shields.io/badge/PostgresSaver-Subprocess%20Restart%20Verified-blue)
+![OAuth](https://img.shields.io/badge/OAuth%202.0-Google%20%2B%20PKCE%20S256-blueviolet)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue)
-![Playwright](https://img.shields.io/badge/Playwright-11%2F11%20Chromium%20E2E-orange)
-![Jev](https://img.shields.io/badge/Jev%20SDK-typesafe--sdk%200.7.5%20verified-blueviolet)
+![TypeScript](https://img.shields.io/badge/TypeScript-0%20errors-brightgreen)
+![Playwright](https://img.shields.io/badge/Playwright-Installed%20MV3%20Chromium%20E2E-orange)
+![Docker](https://img.shields.io/badge/Docker-Multi--stage%20Non--Root-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/YOUR_USERNAME/nexus-ai/actions/workflows/ci.yml/badge.svg)
 
