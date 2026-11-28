@@ -20,7 +20,7 @@ class JevDecisionAdapter:
     """
 
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or os.getenv("TYPESAFE_API_KEY")
+        self.api_key = os.getenv("TYPESAFE_API_KEY") if api_key is None else api_key
         self._fallback = DeterministicMockDecisionAdapter()
         self._client = None
 
@@ -41,9 +41,29 @@ class JevDecisionAdapter:
                 "[Nexus AI] TYPESAFE_API_KEY not configured. Running in deterministic mock adapter mode."
             )
 
+        # Provider identity flags — derived from whether we have a live client
+        if self._client:
+            self.provider_name: str = "jev"
+            self.is_simulated: bool = False
+            self.is_live: bool = True
+        else:
+            self.provider_name = "jev-mock"
+            self.is_simulated = True
+            self.is_live = False
+
     def decide_next_action(self, state: AgentState) -> BrowserAction:
         if not self._client or not state.elements:
-            return self._fallback.decide_next_action(state)
+            from backend.app.core.config import settings
+            if self.is_simulated and settings.is_production and not settings.ALLOW_MOCK_IN_PRODUCTION:
+                raise RuntimeError(
+                    "[Nexus AI Security] Simulated Jev mode is restricted to development/demo environments "
+                    "and disabled in production."
+                )
+            # Simulated/mock path: prefix reasoning to make simulation explicit and traceable
+            action = self._fallback.decide_next_action(state)
+            if not action.reasoning.startswith("[JEV-SIMULATED]"):
+                action.reasoning = f"[JEV-SIMULATED] {action.reasoning}"
+            return action
 
         try:
             from typesafe_sdk import Choice, Score, Noul, SystemOneResponse

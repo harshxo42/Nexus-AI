@@ -1,7 +1,28 @@
-import React, { useState } from 'react';
-import { Play, RotateCcw, Eye, ShieldCheck, CheckCircle2, Clock, AlertCircle, StopCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Play, RotateCcw, Eye, ShieldCheck, CheckCircle2, Clock, AlertCircle, StopCircle, Cpu } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
 import { BrowserActionIntent } from '../../types/messages';
+import { API_BASE } from '../../config';
+
+interface EngineOption {
+  id: 'gemini' | 'jev-mock' | 'jev';
+  name: string;
+  status: 'live' | 'simulated' | 'not_configured' | 'disabled';
+  badge: string;
+  selectable: boolean;
+}
+
+interface EngineStatusResponse {
+  engine: string;
+  is_simulated: boolean;
+  is_live: boolean;
+  status: 'live' | 'simulated' | 'not_configured';
+  gemini_configured: boolean;
+  jev_configured: boolean;
+  mock_allowed: boolean;
+  label: string;
+  available_engines: EngineOption[];
+}
 
 interface AgentTabProps {
   onStartAgentWorkflow: (goal: string) => void;
@@ -26,6 +47,56 @@ export const AgentTab: React.FC<AgentTabProps> = ({
   } = useNexusStore();
 
   const [filterQuery, setFilterQuery] = useState('');
+  const [engineStatus, setEngineStatus] = useState<EngineStatusResponse | null>(null);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const [isSwitchingEngine, setIsSwitchingEngine] = useState(false);
+
+  const fetchEngineStatus = async () => {
+    try {
+      const token = useNexusStore.getState().accessToken;
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE}/agent/engine-status`, { headers });
+      if (res.ok) {
+        const data: EngineStatusResponse = await res.json();
+        setEngineStatus(data);
+        setEngineError(null);
+      }
+    } catch {
+      setEngineError('Backend unreachable');
+    }
+  };
+
+  useEffect(() => {
+    fetchEngineStatus();
+  }, []);
+
+  const handleSelectEngine = async (engineId: EngineOption['id']) => {
+    if (isAgentRunning || isSwitchingEngine) return;
+    setIsSwitchingEngine(true);
+    setEngineError(null);
+    try {
+      const token = useNexusStore.getState().accessToken;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE}/agent/engine`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ engine: engineId }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setEngineError(errBody.detail || `Failed to switch engine (${res.status})`);
+      } else {
+        const data: EngineStatusResponse = await res.json();
+        setEngineStatus(data);
+      }
+    } catch {
+      setEngineError('Unable to reach backend to switch engine');
+    } finally {
+      setIsSwitchingEngine(false);
+    }
+  };
 
   const filteredElements = interactiveElements.filter(
     (el) =>
@@ -43,6 +114,80 @@ export const AgentTab: React.FC<AgentTabProps> = ({
 
   return (
     <div className="flex flex-col h-[calc(100vh-140px)] overflow-y-auto px-4 py-3 space-y-4">
+      {/* Decision Engine Selector */}
+      <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center space-x-1.5">
+            <Cpu size={14} className="text-purple-500" />
+            <span>Decision Engine</span>
+          </span>
+          {engineStatus ? (
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                engineStatus.is_live
+                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : engineStatus.is_simulated
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400'
+              }`}
+            >
+              {engineStatus.label}
+            </span>
+          ) : (
+            <span className="text-[10px] text-gray-400">Loading...</span>
+          )}
+        </div>
+
+        {engineStatus && (
+          <div className="grid grid-cols-3 gap-1.5">
+            {engineStatus.available_engines.map((opt) => {
+              const isActive =
+                (opt.id === 'gemini' && engineStatus.engine === 'gemini') ||
+                (opt.id === 'jev-mock' && engineStatus.engine === 'jev-mock') ||
+                (opt.id === 'jev' && engineStatus.engine === 'jev');
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={!opt.selectable || isAgentRunning || isSwitchingEngine}
+                  onClick={() => handleSelectEngine(opt.id)}
+                  className={`p-1.5 rounded-lg border text-left transition-colors ${
+                    isActive
+                      ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
+                      : 'border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800/60'
+                  } disabled:opacity-45 disabled:cursor-not-allowed`}
+                >
+                  <div className="text-[11px] font-semibold text-gray-900 dark:text-gray-100 truncate">
+                    {opt.name}
+                  </div>
+                  <div
+                    className={`text-[9px] font-medium truncate ${
+                      opt.status === 'live'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : opt.status === 'simulated'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-gray-400'
+                    }`}
+                  >
+                    {opt.badge}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {engineStatus?.engine === 'jev-mock' && (
+          <p className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-md px-2 py-1">
+            Demo / Simulated mode active: responses are deterministic and not real TypeSafe Jev API calls.
+          </p>
+        )}
+
+        {engineError && (
+          <p className="text-[10px] text-red-600 dark:text-red-400">{engineError}</p>
+        )}
+      </div>
+
       {/* Agent Task Input */}
       <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2.5">
         <div className="flex items-center justify-between">

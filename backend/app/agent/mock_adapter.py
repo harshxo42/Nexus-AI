@@ -7,6 +7,9 @@ class DeterministicMockDecisionAdapter:
     Zero-external-dependency Decision Engine for deterministic local development,
     offline testing, and reproducible CI/CD pipelines.
     """
+    provider_name: str = "mock"
+    is_simulated: bool = True
+    is_live: bool = False
 
     def decide_next_action(self, state: AgentState) -> BrowserAction:
         goal_lower = state.goal.lower()

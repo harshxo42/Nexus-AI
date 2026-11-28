@@ -11,31 +11,47 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from backend.app.agent.engine import DecisionEngine
+from backend.app.agent.engine_factory import get_decision_engine, build_engine_status
 from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
-from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
-from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
-from backend.app.agent.jev_adapter import JevDecisionAdapter
 from backend.app.core.auth import get_current_user, extract_user_id
 from backend.app.db.models import UserModel
-from backend.app.core.config import settings
 
 router = APIRouter()
 
+
 def get_default_engine() -> DecisionEngine:
-    """
-    Selects the decision engine based on runtime environment:
-    - Under pytest: DeterministicMockDecisionAdapter
-    - Normal runtime: GeminiDecisionAdapter (if configured) or Jev / Mock
-    """
-    if os.getenv("PYTEST_CURRENT_TEST"):
-        return DeterministicMockDecisionAdapter()
-    if settings.DECISION_ENGINE == "jev":
-        return JevDecisionAdapter()
-    if settings.AI_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
-        return GeminiDecisionAdapter()
-    return DeterministicMockDecisionAdapter()
+    """Selects the decision engine via centralized engine factory."""
+    return get_decision_engine()
+
 
 orchestrator = NexusAgentOrchestrator(engine=get_default_engine())
+
+
+class EngineSelectRequest(BaseModel):
+    engine: str = Field(..., description="Target engine: 'gemini', 'jev-mock', 'jev', or 'mock'")
+
+
+@router.get("/engine-status")
+def get_engine_status():
+    """Returns current decision engine status without exposing API keys."""
+    return build_engine_status(orchestrator.engine)
+
+
+@router.post("/engine")
+def select_decision_engine(
+    req: EngineSelectRequest,
+    current_user: Optional[UserModel] = Depends(get_current_user),
+):
+    """Switches the active decision engine for the agent orchestrator."""
+    try:
+        new_engine = get_decision_engine(requested_engine=req.engine)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    orchestrator.set_engine(new_engine)
+    return build_engine_status(orchestrator.engine)
 
 class AgentSessionCreateRequest(BaseModel):
     goal: str

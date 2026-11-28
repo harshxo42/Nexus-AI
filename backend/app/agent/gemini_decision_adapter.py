@@ -51,9 +51,14 @@ class GeminiDecisionAdapter(DecisionEngine):
     """
     LLM-driven browser decision engine using Gemini 3.5 Flash Lite.
     """
+    provider_name: str = "gemini"
+    is_simulated: bool = False
+    is_live: bool = True
 
     def __init__(self):
         self.mock_fallback = DeterministicMockDecisionAdapter()
+        self.is_live = bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip())
+        self.is_simulated = not self.is_live
 
     def decide_next_action(self, state: AgentState) -> BrowserAction:
         if not settings.GEMINI_API_KEY:

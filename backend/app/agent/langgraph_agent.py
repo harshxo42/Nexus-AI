@@ -22,9 +22,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
 from backend.app.agent.engine import AgentState, BrowserAction, DecisionEngine, InteractiveElement
-from backend.app.agent.mock_adapter import DeterministicMockDecisionAdapter
-from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
-from backend.app.agent.jev_adapter import JevDecisionAdapter
+from backend.app.agent.engine_factory import get_decision_engine
 from backend.app.agent.graph import build_nexus_state_graph, AgentGraphState
 from backend.app.agent.checkpoint_factory import get_durable_checkpointer
 from backend.app.core.config import settings
@@ -43,22 +41,15 @@ class NexusAgentOrchestrator:
     """
 
     def __init__(self, engine: Optional[DecisionEngine] = None, checkpointer: Optional[Any] = None):
-        if engine:
-            self.engine = engine
-        elif settings.DECISION_ENGINE == "jev":
-            self.engine = JevDecisionAdapter()
-        elif settings.AI_PROVIDER == "gemini" and settings.GEMINI_API_KEY:
-            # Under pytest, default to DeterministicMockDecisionAdapter for fast, deterministic tests
-            if os.getenv("PYTEST_CURRENT_TEST"):
-                self.engine = DeterministicMockDecisionAdapter()
-            else:
-                self.engine = GeminiDecisionAdapter()
-        else:
-            self.engine = DeterministicMockDecisionAdapter()
-
+        self.engine = engine if engine is not None else get_decision_engine()
         self.checkpointer = checkpointer if checkpointer is not None else get_durable_checkpointer()
         self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
         self.active_sessions: Dict[str, AgentState] = {}
+
+    def set_engine(self, engine: DecisionEngine) -> None:
+        """Switches the active DecisionEngine while preserving checkpointer and active sessions."""
+        self.engine = engine
+        self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
 
     def close(self) -> None:
         """Closes underlying checkpointer connection if supported."""
