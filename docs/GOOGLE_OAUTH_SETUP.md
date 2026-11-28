@@ -1,101 +1,84 @@
-# Nexus AI — Google OAuth 2.0 Setup Guide
+# Nexus AI — Google OAuth 2.0 Configuration Guide
 
-This guide details the step-by-step setup for authenticating users via **Google OAuth 2.0 & OpenID Connect** in Nexus AI across both the **Chrome Manifest V3 Extension** and the **FastAPI Backend**.
-
----
-
-## 1. Architecture Overview
-
-Nexus AI uses a zero-secret, token-verified architecture:
-1. The **Chrome Extension** initiates OAuth 2.0 using `chrome.identity.launchWebAuthFlow` or Google Identity Services.
-2. Google returns an OpenID Connect `id_token` and `access_token` to the authorized extension redirect URI.
-3. The extension transmits the `id_token` to the Nexus AI backend endpoint `POST /api/v1/auth/google/verify`.
-4. The Nexus backend cryptographically inspects and validates the token against Google's tokeninfo API:
-   - **Audience (`aud`)**: Matches `GOOGLE_OAUTH_CLIENT_ID` or `CHROME_EXTENSION_ID`.
-   - **Issuer (`iss`)**: Matches `accounts.google.com` or `https://accounts.google.com`.
-   - **Expiration (`exp`)**: Verified in the future.
-   - **Email Verification (`email_verified`)**: Must be `true`.
-5. The backend provisions or retrieves the user profile in PostgreSQL, generates a cryptographically signed Nexus JWT access token (HS256) and rotated refresh token, and returns them to the extension.
+This guide provides exact instructions for configuring **Google OAuth 2.0 & OpenID Connect** for the **Nexus AI Chrome Manifest V3 Extension** and **FastAPI Backend**, matching the actual implemented flow in `backend/app/api/v1/auth.py` and `extension/src/sidepanel/components/LoginModal.tsx`.
 
 ---
 
-## 2. Google Cloud Console Configuration
+## 1. Actual Implemented OAuth Flow
 
-### Step 1: Create or Select a Google Cloud Project
-1. Navigate to the [Google Cloud Console](https://console.cloud.google.com/).
-2. Click the project dropdown at the top and select **New Project**.
-3. Name the project `Nexus AI Production` and click **Create**.
+1. **Extension Sidepanel (`LoginModal.tsx`)**:
+   - Generates a cryptographic CSRF `state` and calls `GET /api/v1/auth/google/url?redirect_uri=<chrome.identity.getRedirectURL()>&state=<state>`.
+   - Launches Chrome's isolated auth popup via `chrome.identity.launchWebAuthFlow({ url, interactive: true })` (requires `"identity"` permission in `manifest.json`).
+   - Validates that the returned `state` matches the generated `state`.
+   - Extracts the Google OpenID Connect `id_token` from the redirect hash and posts it to `POST /api/v1/auth/google/verify`.
+2. **Backend Verification (`backend/app/api/v1/auth.py`)**:
+   - Cryptographically verifies the `id_token` signature (`RS256`) against Google's public JWKS (`https://www.googleapis.com/oauth2/v3/certs`). Unverified JWT decoding is **never** performed.
+   - Strictly enforces `aud == GOOGLE_OAUTH_CLIENT_ID` (raw Chrome Extension IDs are **never** accepted as an alternative audience).
+   - Validates `iss` (`accounts.google.com` or `https://accounts.google.com`), non-expired `exp`, `iat`, `sub`, and `email_verified: true`.
+   - Provisions/fetches the user using Google's stable `sub` identifier (`usr_google_{sub}`).
+   - Issues a Nexus HS256 JWT access token + SHA-256 hashed rotating refresh token (with replay-attack detection).
+
+---
+
+## 2. Google Cloud Console Setup
+
+### Step 1: Create Google Cloud Project
+1. Go to [Google Cloud Console](https://console.cloud.google.com/).
+2. Click the project selector > **New Project** > Name: `Nexus AI` > **Create**.
 
 ### Step 2: Configure OAuth Consent Screen
-1. In the sidebar, navigate to **APIs & Services** > **OAuth consent screen**.
-2. Select User Type:
-   - **External** (standard for public users / Chrome Web Store).
-   - **Internal** (if deploying strictly within a Google Workspace organization).
-3. Fill in the required application information:
+1. Go to **APIs & Services** > **OAuth consent screen**.
+2. Choose **External** (for public/Chrome Web Store users) and click **Create**.
+3. Fill in:
    - **App name**: `Nexus AI — Agentic Browser Copilot`
-   - **User support email**: Your support or administrator email.
-   - **App logo**: Optional (120x120px PNG from `extension/public/icons/icon-128.png`).
-   - **Developer contact information**: Your contact email.
+   - **User support email**: Your email address.
+   - **Developer contact information**: Your email address.
 4. Click **Save and Continue**.
-5. On the **Scopes** screen, click **Add or Remove Scopes** and select:
-   - `.../auth/userinfo.email` (`email`)
-   - `.../auth/userinfo.profile` (`profile`)
+5. Under **Scopes**, click **Add or Remove Scopes** and select:
    - `openid`
-6. Click **Save and Continue**.
-7. If testing, add your test Google account under **Test users**.
+   - `.../auth/userinfo.email`
+   - `.../auth/userinfo.profile`
+6. Under **Test users**, add your personal Google account(s) while the app is in **Testing** publishing status.
 
-### Step 3: Create OAuth 2.0 Client Credentials
-1. Navigate to **APIs & Services** > **Credentials**.
-2. Click **Create Credentials** > **OAuth client ID**.
-3. For Web UI / Backend redirects:
-   - **Application type**: `Web application`
-   - **Name**: `Nexus AI Backend Web Client`
-   - **Authorized JavaScript origins**: `http://localhost:5173`, `http://localhost:8000`, `https://your-production-domain.com`
-   - **Authorized redirect URIs**: `http://localhost:8000/api/v1/auth/google/callback`, `https://your-production-domain.com/api/v1/auth/google/callback`
-4. For Chrome Extension:
-   - **Application type**: `Chrome Extension` (or Web Application if using `launchWebAuthFlow`)
-   - **Item ID**: Your 32-character Chrome extension ID (found at `chrome://extensions`).
-   - If using Web Application flow, add Authorized redirect URI:
-     `https://<YOUR_CHROME_EXTENSION_ID>.chromiumapp.org/`
-5. Click **Create**.
-6. Copy your **Client ID** (e.g., `xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com`) and **Client Secret**.
+### Step 3: Create the Correct OAuth Client Type
+> [!IMPORTANT]
+> Because `LoginModal.tsx` uses `chrome.identity.launchWebAuthFlow` with `https://<extension-id>.chromiumapp.org/`, you **must** create a **Web application** OAuth Client ID (not a "Chrome Extension" client type, which is restricted to `chrome.identity.getAuthToken` and does not support `chromiumapp.org` redirect URIs).
+
+1. Go to **APIs & Services** > **Credentials** > **Create Credentials** > **OAuth client ID**.
+2. Select **Application type**: **Web application**.
+3. Name: `Nexus AI Chrome Extension (Web Auth Flow)`.
+4. **Authorized redirect URIs**:
+   Add your extension's Chromium redirect URI:
+   ```
+   https://<YOUR_32_CHAR_EXTENSION_ID>.chromiumapp.org/
+   ```
+   *(To find your extension ID, load `extension/dist` in `chrome://extensions` with Developer Mode enabled, or check `chrome.identity.getRedirectURL()` in the extension console.)*
+5. Click **Create** and copy the **Client ID** (`*.apps.googleusercontent.com`) and **Client Secret**.
+
+### Step 4: Keep Extension Identity Stable Across Local & Release Builds
+- Locally, unpacked extensions change ID if moved to a different folder path.
+- **Before Chrome Web Store publish**: To pin a consistent local Extension ID, generate an RSA keypair or export your Chrome Web Store public key and add `"key": "<BASE64_PUBLIC_KEY>"` to `extension/public/manifest.json` during local testing (remember to remove `"key"` before uploading to the Chrome Web Store, as CWS assigns/manages the key on upload).
+- **After Chrome Web Store upload**: Copy the permanent 32-character Item ID from the CWS Developer Dashboard and ensure `https://<CWS_ITEM_ID>.chromiumapp.org/` is listed in Google Cloud Console Authorized Redirect URIs.
 
 ---
 
-## 3. Nexus AI Backend Environment Configuration
+## 3. Required Backend Environment Variables
 
-Add the following variables to your production `.env` file (or cloud environment settings):
+Set these in your `.env` (or cloud platform secret manager):
 
 ```env
-# Enable Google OAuth
 GOOGLE_OAUTH_ENABLED=True
-
-# Google Cloud OAuth Client ID
-GOOGLE_OAUTH_CLIENT_ID=xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com
-
-# Google Cloud OAuth Client Secret (Stored securely on backend only)
-GOOGLE_OAUTH_CLIENT_SECRET=GOCSPX-xxxxxxxxxxxxxxxxxxxxxxxx
-
-# Chrome Extension ID (Optional audience matching for extension tokens)
-CHROME_EXTENSION_ID=your_extension_id_here
+GOOGLE_OAUTH_CLIENT_ID=<YOUR_CLIENT_ID>.apps.googleusercontent.com
+GOOGLE_OAUTH_CLIENT_SECRET=<YOUR_CLIENT_SECRET>
+OAUTH_DEV_MODE=False
 ```
 
 ---
 
-## 4. Verification and Live Testing
+## 4. Verification Checklist (Interactive Login, State/Nonce, Replay & Logout)
 
-1. Start the backend: `uvicorn backend.app.main:app --reload`
-2. Test provider status:
-   ```bash
-   curl http://localhost:8000/api/v1/auth/providers
-   ```
-   Verify that `"google_oauth": { "enabled": true, "status": "active" }` is returned.
-3. Test auth URL generation:
-   ```bash
-   curl http://localhost:8000/api/v1/auth/google/url
-   ```
-4. In the Chrome Extension, open the Side Panel, click **Sign In**, and select **Sign in with Google**.
-5. Complete consent in the Google popup and confirm seamless login.
-
-> [!NOTE]
-> In automated CI environments and local offline mode where live Google Cloud credentials are not configured, the system marks Google OAuth as `pending_configuration` and safely falls back to local PKCE personas (`alice`, `bob`) without breaking any tests.
+1. **Provider Status**: `GET /api/v1/auth/providers` returns `"google_oauth": { "enabled": true, "status": "active" }`.
+2. **Interactive Login**: Open the extension Sidepanel > **Sign In** > **Sign in with Google**. Complete Google consent in the popup. Verify `POST /api/v1/auth/google/verify` returns HTTP 200 with a Nexus `access_token` and `user.id` starting with `usr_google_`.
+3. **State & Nonce**: Verify `GET /api/v1/auth/google/url` generates unique cryptographic `state` and `nonce` parameters, and that `LoginModal.tsx` rejects mismatched `state` on callback.
+4. **Replay Protection**: Call `POST /api/v1/auth/refresh` twice with the same `refresh_token`. The second call must return HTTP 401 and revoke all active sessions for that user.
+5. **Logout Verification**: Click **Logout** in the extension header (or call `POST /api/v1/auth/logout` / `POST /api/v1/auth/google/revoke`) and verify subsequent `/api/v1/auth/refresh` calls fail with HTTP 401.

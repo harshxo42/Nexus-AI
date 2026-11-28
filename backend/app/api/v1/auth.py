@@ -410,9 +410,14 @@ async def oauth_logout(
 # ── Google OAuth Endpoints ───────────────────────────────────────────────────
 
 @router.get("/google/url")
-def get_google_auth_url(redirect_uri: Optional[str] = None, state: Optional[str] = None):
+def get_google_auth_url(
+    redirect_uri: Optional[str] = None,
+    state: Optional[str] = None,
+    nonce: Optional[str] = None,
+):
     """
     Returns the Google OAuth 2.0 authorization URL for Chrome Extension or Web UI.
+    Generates cryptographic state and nonce values when not supplied by the client.
     """
     if not settings.GOOGLE_OAUTH_CLIENT_ID:
         return {
@@ -420,15 +425,18 @@ def get_google_auth_url(redirect_uri: Optional[str] = None, state: Optional[str]
             "url": None,
             "message": "Google OAuth is pending configuration (GOOGLE_OAUTH_CLIENT_ID not set).",
         }
+    import secrets
     import urllib.parse
     target_redirect = redirect_uri or "https://accounts.google.com"
+    resolved_state = state or secrets.token_urlsafe(24)
+    resolved_nonce = nonce or secrets.token_urlsafe(24)
     params = {
         "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
         "redirect_uri": target_redirect,
         "response_type": "token id_token",
         "scope": "openid email profile",
-        "state": state or "nexus_state_default",
-        "nonce": "nexus_nonce",
+        "state": resolved_state,
+        "nonce": resolved_nonce,
         "prompt": "select_account",
     }
     encoded = urllib.parse.urlencode(params)
@@ -436,6 +444,8 @@ def get_google_auth_url(redirect_uri: Optional[str] = None, state: Optional[str]
     return {
         "configured": True,
         "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
+        "state": resolved_state,
+        "nonce": resolved_nonce,
         "auth_url": auth_url,
     }
 

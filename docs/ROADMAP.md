@@ -207,4 +207,4 @@
 | Phase L | Production & Deployment Prep (10B-B) | ✅ Implemented & Verified |
 | Phase M | Final Regression Fix & Release Gate (10B-C) | ✅ Implemented & Verified |
 
-**Test coverage:** 146 passed, 16 skipped backend tests (162 total) · **Extension build:** 0 TypeScript errors, 1604 modules transformed · **Playwright E2E:** 11/11 Chromium E2E passing · **Security:** Cryptographic RS256 Google JWKS verification + HTTPS prod extension guard
+**Test coverage:** 161 passed, 1 skipped backend tests (162 total; only optional Jev live API skipped) · **PostgreSQL:** 4/4 live tests passed (including OS subprocess restart) · **Extension build:** 0 TypeScript errors, 1604 modules transformed · **Playwright E2E:** 11/11 Chromium E2E passing · **Docker:** Python 3.12 non-root image built with `.dockerignore` · **Security:** Cryptographic RS256 Google JWKS verification + HTTPS prod extension guard

@@ -168,9 +168,20 @@ class GeminiLLMProvider:
 
             content = candidate.get("content", {})
             parts = content.get("parts", [])
-            # Robustly assemble ALL text parts from the response (not just parts[0])
-            text_parts = [p.get("text", "") for p in parts if "text" in p]
+            # Robustly assemble ALL user-facing text parts, excluding internal thinking parts
+            text_parts = [
+                p.get("text", "")
+                for p in parts
+                if "text" in p and not p.get("thought", False)
+            ]
             full_text = "".join(text_parts).strip()
+
+            if finish_reason == "MAX_TOKENS":
+                logger.warning(
+                    f"[Nexus AI] Gemini response reached MAX_TOKENS limit (model={model}, chars={len(full_text)})."
+                )
+                if len(full_text) < 20:
+                    raise RuntimeError("Gemini API response truncated by MAX_TOKENS with insufficient output.")
 
             if not full_text:
                 raise RuntimeError(f"Gemini API candidate returned empty text content (finishReason: {finish_reason})")
@@ -209,7 +220,7 @@ class GeminiLLMProvider:
                             chunk = _json.loads(line[6:])
                             parts = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [])
                             for part in parts:
-                                if "text" in part:
+                                if "text" in part and not part.get("thought", False):
                                     yield part["text"]
                         except Exception:
                             continue

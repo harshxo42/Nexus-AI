@@ -207,3 +207,64 @@ def test_generator_fallback_never_marked_as_live_ai():
     assert "fallback" in res["provider"]
     assert "Nexus Corp" in res["content"]
     assert "Jane Developer" in res["content"]
+
+
+def test_gemini_excludes_internal_thinking_parts():
+    """Verify internal thinking parts (thought=True) are excluded from user-facing output."""
+    provider = GeminiLLMProvider(api_key="test-fake-key-for-unit-test")
+    mock_resp = _make_mock_httpx_response(
+        200,
+        {
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {
+                        "parts": [
+                            {"thought": True, "text": "Internal reasoning: The user wants FastAPI explained."},
+                            {"text": "FastAPI is a modern Python web framework built on Starlette and Pydantic."},
+                        ]
+                    },
+                }
+            ]
+        },
+    )
+
+    with patch("httpx.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.post.return_value = mock_resp
+        mock_client_cls.return_value = mock_client
+
+        result = provider.explain("FastAPI is built on Starlette and Pydantic.", "FastAPI Docs")
+
+    assert result.is_mock is False
+    assert "Internal reasoning" not in result.content
+    assert result.content == "FastAPI is a modern Python web framework built on Starlette and Pydantic."
+
+
+def test_gemini_max_tokens_short_output_raises_error():
+    """Verify MAX_TOKENS with insufficient output raises error cleanly instead of returning fragment."""
+    provider = GeminiLLMProvider(api_key="test-fake-key-for-unit-test")
+    mock_resp = _make_mock_httpx_response(
+        200,
+        {
+            "candidates": [
+                {
+                    "finishReason": "MAX_TOKENS",
+                    "content": {"parts": [{"text": "FastAPI"}]},
+                }
+            ]
+        },
+    )
+
+    with patch("httpx.Client") as mock_client_cls:
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.post.return_value = mock_resp
+        mock_client_cls.return_value = mock_client
+
+        result = provider.explain("FastAPI is built on Starlette and Pydantic.", "FastAPI Docs")
+
+    assert result.is_mock is False
+    assert result.raw_error is not None
+    assert "MAX_TOKENS" in result.raw_error

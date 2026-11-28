@@ -56,7 +56,12 @@ export const LoginModal: React.FC = () => {
     setError(null);
     setInfoMessage(null);
     try {
-      const urlRes = await fetch(`${BACKEND_URL}/api/v1/auth/google/url`);
+      const state = generateRandomString(24);
+      const isExtension = typeof chrome !== 'undefined' && chrome.identity && typeof chrome.identity.getRedirectURL === 'function';
+      const redirectUri = isExtension ? chrome.identity.getRedirectURL() : `${window.location.origin}/auth/callback`;
+      const urlRes = await fetch(
+        `${BACKEND_URL}/api/v1/auth/google/url?redirect_uri=${encodeURIComponent(redirectUri)}&state=${encodeURIComponent(state)}`
+      );
       const urlData = await urlRes.json();
       if (!urlData.configured || !urlData.auth_url) {
         setInfoMessage(
@@ -64,8 +69,8 @@ export const LoginModal: React.FC = () => {
         );
         return;
       }
-      // If running inside Chrome Extension, use chrome.identity or open OAuth window
-      if (typeof chrome !== 'undefined' && chrome.identity && chrome.identity.launchWebAuthFlow) {
+      // If running inside Chrome Extension, use chrome.identity.launchWebAuthFlow
+      if (isExtension && chrome.identity.launchWebAuthFlow) {
         chrome.identity.launchWebAuthFlow(
           {
             url: urlData.auth_url,
@@ -76,9 +81,14 @@ export const LoginModal: React.FC = () => {
               setError(chrome.runtime.lastError?.message || 'Google Sign-In was cancelled.');
               return;
             }
-            // Parse token from redirect URL hash
+            // Parse token and validate CSRF state from redirect URL hash
             const urlObj = new URL(redirectUrl);
             const hashParams = new URLSearchParams(urlObj.hash.substring(1));
+            const returnedState = hashParams.get('state');
+            if (returnedState !== state) {
+              setError('OAuth state mismatch detected. Please try signing in again.');
+              return;
+            }
             const idToken = hashParams.get('id_token') || hashParams.get('access_token');
             if (idToken) {
               const verifyRes = await fetch(`${BACKEND_URL}/api/v1/auth/google/verify`, {

@@ -1,0 +1,40 @@
+# Git & Metadata
+.git
+.gitignore
+.github
+.vscode
+.idea
+
+# Secrets & Environment Files (NEVER bake into Docker image)
+.env
+.env.*
+
+# Python Virtual Environments & Caches
+.venv
+venv
+env
+**/__pycache__
+**/*.py[cod]
+**/*$py.class
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Local Databases & Logs
+*.db
+*.sqlite
+*.sqlite3
+nexus_checkpoints.db*
+*.log
+logs
+
+# Node & Chrome Extension (not needed in backend image)
+node_modules
+extension
+
+# Tests & Documentation (keep runtime image minimal)
+backend/tests
+docs
+*.md

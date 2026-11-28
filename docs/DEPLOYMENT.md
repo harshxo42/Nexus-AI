@@ -1,144 +1,92 @@
-# Nexus AI — Cloud Deployment Guide
+# Nexus AI — Cloud Deployment Plan (Student Portfolio & Production)
 
-This guide details deployment options, infrastructure requirements, and configuration best practices for running Nexus AI in production.
+This guide outlines an actionable, cost-effective cloud deployment plan for **Nexus AI**, prioritizing free/low-cost tiers suitable for a student portfolio project while maintaining full production security (TLS, non-root Docker, fail-closed auth, pgvector, and Redis).
 
 ---
 
-## 1. Production Architecture
+## 1. Recommended Cloud Architecture
 
 ```
-                    ┌────────────────────────┐
-                    │ Chrome MV3 Extension   │
-                    │ (Zero-Secret Client)   │
-                    └───────────┬────────────┘
-                                │ HTTPS / WSS
-                                ▼
-                    ┌────────────────────────┐
-                    │ Managed Reverse Proxy  │
-                    │ (Caddy / Nginx / Cloud)│
-                    └───────────┬────────────┘
-                                │ HTTP (Port 8000)
-                                ▼
-             ┌──────────────────────────────────────┐
-             │ Nexus AI Backend (FastAPI Microservice)│
-             │ - Non-root container (nexususer)      │
-             │ - LangGraph StateGraph Orchestration  │
-             │ - PyJWT Token Verification & PKCE     │
-             │ - Sliding Window Rate Limiter         │
-             └──────────┬──────────────────┬────────┘
-                        │                  │
-         Asyncpg / TLS  ▼                  ▼ Redis Protocol / TLS
-         ┌─────────────────────┐   ┌─────────────────────┐
-         │ PostgreSQL 16       │   │ Redis 7             │
-         │ + pgvector          │   │ - Sliding Window    │
-         │ - Durable Checkpoint│   │ - Rate Limiting     │
-         │ - User Isolation    │   │ - Fast Cache        │
-         └─────────────────────┘   └─────────────────────┘
+┌──────────────────────────────────┐
+│  Chrome MV3 Extension            │
+│  (VITE_BUILD_ENV=production)     │
+│  VITE_API_URL=https://api...     │
+└────────────────┬─────────────────┘
+                 │ HTTPS (TLS 1.3)
+                 ▼
+┌──────────────────────────────────┐
+│  FastAPI Backend Container       │
+│  (Render / Railway / Fly.io)     │
+│  - Python 3.12 non-root user     │
+│  - Auto `alembic upgrade head`   │
+│  - /health & /ready probes       │
+└───────┬──────────────────┬───────┘
+        │ asyncpg + TLS    │ Redis + TLS
+        ▼                  ▼
+┌──────────────────┐ ┌──────────────────┐
+│ Managed Postgres │ │ Managed Redis    │
+│ + pgvector 16    │ │ (Upstash TLS)    │
+│ (Neon / Supabase)│ │                  │
+└──────────────────┘ └──────────────────┘
 ```
 
 ---
 
-## 2. Infrastructure Requirements
+## 2. Affordable Infrastructure Stack & Cost Estimates
 
-| Component | Minimum Specification | Production Recommended |
-|---|---|---|
-| **Backend Container** | 1 vCPU, 1 GB RAM | 2 vCPU, 2-4 GB RAM |
-| **PostgreSQL Database** | PostgreSQL 16 with `vector` (pgvector) | Managed PostgreSQL (Supabase, AWS RDS, Neon, Railway) |
-| **Redis Cache** | Redis 7+ (128 MB RAM) | Managed Redis (Upstash, Redis Cloud, AWS ElastiCache) |
-| **SSL/TLS** | TLS 1.3 enforced | TLS 1.3 with automated certificate renewal (Let's Encrypt / Cloudflare) |
+| Component | Recommended Provider | Free Tier & Limitations | Paid Upgrade (Always-On) |
+|---|---|---|---|
+| **FastAPI Docker Backend** | **Render** (Web Service) or **Railway** / **Fly.io** | **Render Free:** \$0/mo (512 MB RAM; spins down after 15 min inactivity → ~30s cold start). **Fly.io:** Low-cost micro-VMs. | **\$5–\$7/mo** (Render Starter / Railway Hobby — zero cold starts, 512 MB–1 GB RAM) |
+| **PostgreSQL + pgvector** | **Neon** or **Supabase** | **Neon Free:** \$0/mo (0.5 GB storage, native `pgvector`, scales to zero after 5 min). **Supabase Free:** \$0/mo (500 MB, pauses after 7 days inactivity). | **\$19/mo** (Neon Launch) or **\$25/mo** (Supabase Pro) |
+| **Managed Redis** | **Upstash Redis** | **Upstash Free:** \$0/mo (10,000 commands/day, 256 MB, built-in TLS on port 6379, zero cold starts). | **Pay-as-you-go** (~\$0.20 per 100k commands) |
+| **Chrome Web Store** | Google Chrome Web Store | One-time **\$5** developer registration fee (if publishing publicly). | N/A |
 
----
-
-## 3. Recommended Hosting Platforms
-
-### Option A: Railway (Fastest Setup, Highly Recommended)
-- Native PostgreSQL with pgvector extension support.
-- Native Redis service.
-- Dockerfile deployment with zero configuration.
-- Automated healthcheck monitoring on `/health` and `/ready`.
-
-### Option B: Render
-- Web Service attached to Docker repository.
-- Managed PostgreSQL (add `CREATE EXTENSION vector;` in migration).
-- Managed Redis.
-
-### Option C: AWS ECS / Fargate (Enterprise Grade)
-- Amazon Aurora PostgreSQL or RDS PostgreSQL 16 with pgvector.
-- Amazon ElastiCache for Redis.
-- Task execution role using AWS Secrets Manager for `JWT_SECRET` and `GEMINI_API_KEY`.
+> [!TIP]
+> **Total Portfolio Cost:** **\$0/month** using Render Free + Neon Free (pgvector) + Upstash Redis Free (with expected cold-start latency on idle), or **~\$5–\$7/month** for always-on backend responsiveness.
 
 ---
 
-## 4. Production Environment Checklist
+## 3. Step-by-Step Deployment Checklist
 
-Before starting the backend in production (`NEXUS_ENV=production`), ensure all required variables are set:
+### Step 1: Provision Managed PostgreSQL + pgvector (Neon / Supabase)
+1. Create a PostgreSQL 16 project in Neon or Supabase.
+2. Enable the `vector` extension in SQL console (if not already enabled):
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   ```
+3. Note connection details: `POSTGRES_HOST`, `POSTGRES_PORT` (`5432`), `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`.
+4. Set `POSTGRES_SSL_MODE=require` so both **SQLAlchemy (`asyncpg`)** and **LangGraph `PostgresSaver` (`psycopg`)** enforce TLS.
 
-```env
-# 1. Environment
-NEXUS_ENV=production
-DEBUG=False
-PROJECT_NAME=Nexus AI Production
+### Step 2: Provision Managed Redis (Upstash)
+1. Create a Redis database in [Upstash](https://upstash.com/) with **TLS enabled**.
+2. Note `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, and set `REDIS_SSL=True`.
 
-# 2. CORS Origins (Strictly restrict to your Chrome Extension ID and web frontend)
-CORS_ORIGINS=["chrome-extension://<YOUR_CHROME_EXTENSION_ID>","https://app.yourdomain.com"]
+### Step 3: Deploy FastAPI Docker Backend (Render / Railway / Fly.io)
+1. Connect your GitHub repository and select `backend/Dockerfile` with repo root `.` as the Docker build context (`.dockerignore` automatically excludes `.git`, `.venv`, `.env`, `extension/`, and `backend/tests/`).
+2. Configure **Health Check Path**: `/health` (and readiness check `/ready`).
+3. Container startup automatically runs `backend/entrypoint.sh`:
+   - `alembic upgrade head` (creates/migrates all tables + pgvector columns).
+   - `uvicorn backend.app.main:app --host 0.0.0.0 --port 8000`.
+4. Verify live probes after deploy:
+   - `GET https://<your-backend>/health` → HTTP 200 (`status: "online"`).
+   - `GET https://<your-backend>/ready` → HTTP 200 (`database: "healthy"`, `redis: "healthy"`).
 
-# 3. AI Providers
-AI_PROVIDER=gemini
-GEMINI_API_KEY=<SECURE_GEMINI_API_KEY>
-ALLOW_MOCK_IN_PRODUCTION=False
+### Step 4: Configure Production Environment Variables (Names Only)
+Set these exact environment variable names in your cloud provider's secret manager (never commit values to Git):
 
-# 4. PostgreSQL with TLS
-POSTGRES_USER=nexus_admin
-POSTGRES_PASSWORD=<SECURE_DATABASE_PASSWORD>
-POSTGRES_HOST=<MANAGED_DB_HOST>
-POSTGRES_PORT=5432
-POSTGRES_DB=nexus_db
-POSTGRES_SSL_MODE=require
+| Category | Variable Names |
+|---|---|
+| **App & Env** | `NEXUS_ENV` (`production`), `DEBUG` (`False`), `CORS_ORIGINS` (`["chrome-extension://<EXT_ID>"]`) |
+| **AI Providers** | `AI_PROVIDER` (`gemini`), `DECISION_ENGINE` (`langgraph`), `GEMINI_API_KEY`, `ALLOW_MOCK_IN_PRODUCTION` (`False`), `TYPESAFE_API_KEY` *(optional)* |
+| **PostgreSQL + TLS** | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSL_MODE` (`require`) |
+| **Redis + TLS** | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_SSL` (`True`), `RATE_LIMIT_ENABLED` (`True`) |
+| **JWT & OAuth** | `JWT_SECRET`, `JWT_ALGORITHM` (`HS256`), `JWT_ISSUER`, `JWT_AUDIENCE`, `OAUTH_DEV_MODE` (`False`), `GOOGLE_OAUTH_ENABLED` (`True`), `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `CHROME_EXTENSION_ID` |
 
-# 5. Redis with TLS
-REDIS_HOST=<MANAGED_REDIS_HOST>
-REDIS_PORT=6379
-REDIS_PASSWORD=<SECURE_REDIS_PASSWORD>
-RATE_LIMIT_ENABLED=True
-
-# 6. Security & Tokens (Generate via: openssl rand -hex 32)
-JWT_SECRET=<STRONG_256BIT_SECRET>
-JWT_ISSUER=nexus-auth-service
-JWT_AUDIENCE=nexus-browser-extension
-ACCESS_TOKEN_EXPIRE_MINUTES=60
-REFRESH_TOKEN_EXPIRE_DAYS=30
-OAUTH_DEV_MODE=False
-
-# 7. Google OAuth 2.0
-GOOGLE_OAUTH_ENABLED=True
-GOOGLE_OAUTH_CLIENT_ID=<CLIENT_ID>.apps.googleusercontent.com
-GOOGLE_OAUTH_CLIENT_SECRET=<CLIENT_SECRET>
-CHROME_EXTENSION_ID=<YOUR_CHROME_EXTENSION_ID>
+### Step 5: Build Production Chrome Extension
+Production extension builds **enforce HTTPS** via `extension/src/config.ts` (`VITE_BUILD_ENV=production`) and reject `http://localhost`:
+```powershell
+cd extension
+$env:VITE_API_URL = "https://<your-deployed-backend-domain>"
+npm run build:prod
 ```
-
----
-
-## 5. Database Initialization & Migrations
-
-The production Docker container automatically runs migrations at boot via `backend/entrypoint.sh`:
-```bash
-alembic upgrade head
-```
-
-To run migrations manually:
-```bash
-alembic upgrade head
-```
-
-Verify database health and schema:
-```bash
-curl http://localhost:8000/ready
-```
-
----
-
-## 6. Health & Readiness Probes
-
-Nexus AI provides two standardized health endpoints:
-- **`GET /health`**: Returns service name, version, environment, AI provider, and API key presence.
-- **`GET /ready`**: Verifies live database (`SELECT 1`) and Redis connectivity. Returns HTTP 200 when ready, HTTP 503 during startup or infrastructure outages.
+Package `extension/dist` into `extension/dist/nexus-ai-extension.zip` for Chrome Web Store upload (see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).

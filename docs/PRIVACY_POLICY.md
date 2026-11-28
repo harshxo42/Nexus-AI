@@ -46,6 +46,7 @@ The extension requests only the minimum permissions required for operation:
 - `storage`: Preserves your preferences and session tokens locally.
 - `scripting`: Gathers DOM elements from the active tab for grounded reasoning and action execution.
 - `tabGroups`: Organizes related research tabs upon user request.
+- `identity`: Launches secure OAuth 2.0 authentication flows (`chrome.identity.launchWebAuthFlow`) when signing in with Google.
 
 ---
 
