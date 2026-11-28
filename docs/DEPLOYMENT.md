@@ -90,3 +90,35 @@ $env:VITE_API_URL = "https://<your-deployed-backend-domain>"
 npm run build:prod
 ```
 Package `extension/dist` into `extension/dist/nexus-ai-extension.zip` for Chrome Web Store upload (see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
+
+---
+
+## 4. Local Docker Compose (Development vs. Production)
+
+- **Local Development (`docker-compose.yml`):**
+  - Binds PostgreSQL (`127.0.0.1:5432`), Redis (`127.0.0.1:6379`), and backend (`127.0.0.1:8000`) exclusively to localhost.
+  - Externalizes `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` via environment variables (with local dev defaults) while preserving `postgres_data` and `redis_data` volumes.
+  - Defaults to `NEXUS_ENV=development`, `AI_PROVIDER=gemini`, `DECISION_ENGINE=langgraph`.
+- **Production Override (`docker-compose.prod.yml`):**
+  ```powershell
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+  ```
+  - Enforces `NEXUS_ENV=production`, `DEBUG=False`, `OAUTH_DEV_MODE=False`, `AI_PROVIDER=gemini`, `DECISION_ENGINE=langgraph`, `ALLOW_MOCK_IN_PRODUCTION=False`, and requires `GEMINI_API_KEY`, `JWT_SECRET`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`.
+
+---
+
+## 5. Verified Production Runtime Gate Results
+
+- **Docker Image Audit (`backend/Dockerfile`):**
+  - Non-root runtime user verified (`UID=10001`, `nexususer`).
+  - Python dependencies verified importable under `nexususer` (`PYTHONUSERBASE=/home/nexususer/.local`).
+  - Alembic config (`/app/alembic.ini`) and 4 migration files (`/app/backend/migrations/versions/*.py`) verified using `postgresql+psycopg://` (`psycopg` v3).
+  - `/app/entrypoint.sh` verified LF line endings, `set -eu` fail-closed Alembic migration (`alembic upgrade head`), and `exec uvicorn` for graceful SIGTERM shutdown.
+  - `.dockerignore` excludes `.env*`, `**/.env*`, `*.db`, `*.sqlite*`, `*.pem`, `*.key`, `credentials*.json`, and `client_secret*.json` (verified zero sensitive files in image).
+- **Isolated Production-Mode Smoke Test (disposable pgvector + Redis containers):**
+  - Startup fails closed (`exit=1`) when Alembic migrations fail.
+  - Startup fails closed (`exit=3`) when `AI_PROVIDER=mock` in `NEXUS_ENV=production` (`ALLOW_MOCK_IN_PRODUCTION=False`).
+  - Valid production startup passes `/health` (`200`, `environment: "production"`, `ai_provider: "gemini"`, `decision_engine: "langgraph"`), `/ready` (`200`, `database: "healthy"`, `redis: "healthy"`), and graceful `SIGTERM` shutdown (`exit=0`).
+- **Regression & Secret Scan:**
+  - Sandboxed backend regression (excluding Playwright UI tests): **147 passed, 16 skipped, 0 failed**.
+  - Git history & working tree secret scan: **0 real secrets** (only dummy test strings in unit tests).

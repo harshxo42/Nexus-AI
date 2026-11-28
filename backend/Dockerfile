@@ -26,9 +26,10 @@ RUN addgroup --system --gid 10001 nexusgroup && \
     adduser --system --uid 10001 --gid 10001 --no-create-home nexususer
 
 # Copy installed Python packages from builder
-COPY --from=builder /root/.local /home/nexususer/.local
+COPY --from=builder --chown=nexususer:nexusgroup /root/.local /home/nexususer/.local
 
-# Ensure user binaries are on PATH
+# Ensure user site-packages and binaries are on Python's path regardless of HOME
+ENV PYTHONUSERBASE=/home/nexususer/.local
 ENV PATH=/home/nexususer/.local/bin:$PATH
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -38,7 +39,8 @@ COPY backend /app/backend
 COPY alembic.ini /app/alembic.ini
 COPY backend/entrypoint.sh /app/entrypoint.sh
 
-RUN chmod +x /app/entrypoint.sh && \
+RUN sed -i 's/\r$//' /app/entrypoint.sh && \
+    chmod +x /app/entrypoint.sh && \
     chown -R nexususer:nexusgroup /app
 
 USER nexususer

@@ -8,6 +8,12 @@
 # Secrets & Environment Files (NEVER bake into Docker image)
 .env
 .env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/credentials*.json
+**/client_secret*.json
 
 # Python Virtual Environments & Caches
 .venv
@@ -26,7 +32,12 @@ htmlcov
 *.db
 *.sqlite
 *.sqlite3
+**/*.db
+**/*.sqlite
+**/*.sqlite3
 nexus_checkpoints.db*
+**/*.db-shm
+**/*.db-wal
 *.log
 logs
 

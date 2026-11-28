@@ -1,20 +1,18 @@
-version: '3.8'
-
 services:
   nexus-postgres:
     image: pgvector/pgvector:pg16
     container_name: nexus-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: nexus_admin
-      POSTGRES_PASSWORD: nexus_secure_pass
-      POSTGRES_DB: nexus_db
+      POSTGRES_USER: ${POSTGRES_USER:-nexus_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus_secure_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-nexus_db}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nexus_admin -d nexus_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-nexus_admin} -d $${POSTGRES_DB:-nexus_db}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -24,7 +22,7 @@ services:
     container_name: nexus-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -40,17 +38,25 @@ services:
     container_name: nexus-backend
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      - POSTGRES_HOST=nexus-postgres
-      - POSTGRES_PORT=5432
-      - POSTGRES_USER=nexus_admin
-      - POSTGRES_PASSWORD=nexus_secure_pass
-      - POSTGRES_DB=nexus_db
-      - REDIS_HOST=nexus-redis
-      - REDIS_PORT=6379
-      - NEXUS_ENV=production
-      - DECISION_ENGINE=mock
+      NEXUS_ENV: ${NEXUS_ENV:-development}
+      DEBUG: ${DEBUG:-True}
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      DECISION_ENGINE: ${DECISION_ENGINE:-langgraph}
+      ALLOW_MOCK_IN_PRODUCTION: ${ALLOW_MOCK_IN_PRODUCTION:-False}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      POSTGRES_HOST: nexus-postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-nexus_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nexus_secure_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-nexus_db}
+      REDIS_HOST: nexus-redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      JWT_SECRET: ${JWT_SECRET:-nexus_dev_super_secret_jwt_signing_key_32bytes_min_2026}
+      OAUTH_DEV_MODE: ${OAUTH_DEV_MODE:-True}
     depends_on:
       nexus-postgres:
         condition: service_healthy

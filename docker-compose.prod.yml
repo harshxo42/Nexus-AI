@@ -1,0 +1,15 @@
+# Production override: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+services:
+  nexus-backend:
+    environment:
+      NEXUS_ENV: production
+      DEBUG: "False"
+      AI_PROVIDER: gemini
+      DECISION_ENGINE: langgraph
+      ALLOW_MOCK_IN_PRODUCTION: "False"
+      OAUTH_DEV_MODE: "False"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?GEMINI_API_KEY must be set in production}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in production}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in production}

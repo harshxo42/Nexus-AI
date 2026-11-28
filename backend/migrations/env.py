@@ -22,7 +22,7 @@ def get_sync_database_url() -> str:
     url = get_database_url()
     # Convert async drivers to sync drivers for Alembic CLI runner
     if url.startswith("postgresql+asyncpg://"):
-        return url.replace("postgresql+asyncpg://", "postgresql+psycopg2://", 1)
+        return url.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
     elif url.startswith("sqlite+aiosqlite:///"):
         return url.replace("sqlite+aiosqlite:///", "sqlite:///", 1)
     return url
