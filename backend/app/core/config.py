@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     # Redis
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
+    REDIS_PASSWORD: Optional[str] = None
+    REDIS_SSL: bool = False
 
     # Chrome Extension
     CHROME_EXTENSION_ID: Optional[str] = None

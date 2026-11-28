@@ -103,6 +103,9 @@ def get_durable_checkpointer(
         try:
             from langgraph.checkpoint.postgres import PostgresSaver
             conn_string = f"postgresql://{user}:{password}@{host}:{port}/{db}"
+            ssl_mode = os.getenv("POSTGRES_SSL_MODE") or getattr(settings, "POSTGRES_SSL_MODE", None)
+            if ssl_mode:
+                conn_string += f"?sslmode={ssl_mode}"
             cm = PostgresSaver.from_conn_string(conn_string)
             saver = cm.__enter__()
             saver.setup()
@@ -127,6 +130,9 @@ def get_durable_checkpointer(
                 f"postgresql://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}"
                 f"@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}"
             )
+            ssl_mode = os.getenv("POSTGRES_SSL_MODE") or getattr(settings, "POSTGRES_SSL_MODE", None)
+            if ssl_mode:
+                conn_string += f"?sslmode={ssl_mode}"
             # Short connect timeout to detect if postgres is currently running
             cm = PostgresSaver.from_conn_string(conn_string)
             saver = cm.__enter__()

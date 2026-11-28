@@ -21,7 +21,12 @@ def get_database_url() -> str:
         return url
     
     # Check if local postgres is explicitly configured
-    if os.getenv("POSTGRES_HOST") or os.getenv("POSTGRES_DB"):
+    if os.getenv("POSTGRES_HOST") or os.getenv("POSTGRES_DB") or settings.is_production:
+        if settings.is_production and not (os.getenv("POSTGRES_HOST") or settings.POSTGRES_HOST):
+            raise RuntimeError(
+                "[Nexus AI Security] Production fail-closed: POSTGRES_HOST must be configured. "
+                "Silent downgrade to SQLite in production is forbidden."
+            )
         return settings.DATABASE_URL
 
     # Default fallback to aiosqlite for zero-config offline local development & testing

@@ -205,5 +205,6 @@
 | Phase J | Jev Integration | 🔴 SDK Verified; Pending API Key |
 | Phase K | Production Readiness Gate (10B-A) | ✅ Implemented & Verified |
 | Phase L | Production & Deployment Prep (10B-B) | ✅ Implemented & Verified |
+| Phase M | Final Regression Fix & Release Gate (10B-C) | ✅ Implemented & Verified |
 
-**Test coverage:** 140 passed, 16 skipped backend test (156 total) · **Extension build:** 0 TypeScript errors, 1604 modules transformed · **Playwright E2E:** 11/11 Chromium E2E passing · **PostgreSQL:** Subprocess restart test implemented · **Deployment:** Multi-stage Dockerfile + Alembic auto-entrypoint + Zip packager ready
+**Test coverage:** 146 passed, 16 skipped backend tests (162 total) · **Extension build:** 0 TypeScript errors, 1604 modules transformed · **Playwright E2E:** 11/11 Chromium E2E passing · **Security:** Cryptographic RS256 Google JWKS verification + HTTPS prod extension guard

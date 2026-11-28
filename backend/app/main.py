@@ -103,25 +103,29 @@ async def readiness_check():
     db_status = "unknown"
     redis_status = "unknown"
     try:
-        from backend.app.db.session import async_session_factory
+        from backend.app.db.session import AsyncSessionLocal
         from sqlalchemy import text
-        async with async_session_factory() as session:
+        async with AsyncSessionLocal() as session:
             await session.execute(text("SELECT 1"))
         db_status = "healthy"
     except Exception as e:
         db_status = f"unhealthy: {str(e)}"
 
     try:
-        from backend.app.core.rate_limiter import redis_client
-        if redis_client:
-            pong = await redis_client.ping()
-            redis_status = "healthy" if pong else "unresponsive"
-        else:
-            redis_status = "in-memory (fallback active)"
+        import redis
+        r_client = redis.Redis(
+            host=settings.REDIS_HOST,
+            port=settings.REDIS_PORT,
+            password=settings.REDIS_PASSWORD or None,
+            ssl=settings.REDIS_SSL,
+            socket_connect_timeout=1.0,
+        )
+        pong = r_client.ping()
+        redis_status = "healthy" if pong else "unresponsive"
     except Exception as e:
-        redis_status = f"unhealthy: {str(e)}"
+        redis_status = f"unhealthy: {str(e)}" if settings.is_production else "in-memory (fallback active)"
 
-    is_ready = db_status == "healthy"
+    is_ready = db_status == "healthy" and (not settings.is_production or redis_status == "healthy")
     if not is_ready:
         return JSONResponse(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,

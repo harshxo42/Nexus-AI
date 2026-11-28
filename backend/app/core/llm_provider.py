@@ -155,7 +155,27 @@ class GeminiLLMProvider:
 
         if r.status_code == 200:
             data = r.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+            candidates = data.get("candidates", [])
+            if not candidates:
+                prompt_feedback = data.get("promptFeedback", {})
+                block_reason = prompt_feedback.get("blockReason", "No candidates returned")
+                raise RuntimeError(f"Gemini API returned no candidates. Block reason: {block_reason}")
+
+            candidate = candidates[0]
+            finish_reason = candidate.get("finishReason", "")
+            if finish_reason in ("SAFETY", "RECITATION", "BLOCKLIST"):
+                raise RuntimeError(f"Gemini API generation halted due to finishReason: {finish_reason}")
+
+            content = candidate.get("content", {})
+            parts = content.get("parts", [])
+            # Robustly assemble ALL text parts from the response (not just parts[0])
+            text_parts = [p.get("text", "") for p in parts if "text" in p]
+            full_text = "".join(text_parts).strip()
+
+            if not full_text:
+                raise RuntimeError(f"Gemini API candidate returned empty text content (finishReason: {finish_reason})")
+
+            return full_text
 
         # Try fallback model once if primary gave 404 or 503
         if r.status_code in (404, 503) and model == GEMINI_PRIMARY_MODEL:
@@ -236,22 +256,48 @@ class GeminiLLMProvider:
             resp = self._fallback.explain(selection, page_title)
             resp.raw_error = "GEMINI_API_KEY is not configured; served via fallback mock provider."
             return resp
-        try:
-            prompt = (
-                f"Explain the following selected text from the webpage '{page_title}' "
-                f"clearly and concisely in 2-3 sentences. Do not use bullet points.\n"
-                f'Selected text: "{selection}"'
-            )
-            raw = self._post(self._model, prompt)
+
+        prompt = (
+            f"You are an expert technical assistant. Explain the following selected text from the webpage '{page_title}' "
+            f"clearly and comprehensively in 2-3 complete, informative sentences. Do not use bullet points or single-word answers.\n\n"
+            f'Selected text: "{selection}"\n\n'
+            f"Explanation:"
+        )
+
+        last_error = None
+        raw = ""
+        # Bounded retry: up to 2 attempts for meaningful explanation quality
+        for attempt in range(2):
+            try:
+                raw = self._post(self._model, prompt)
+                # Validation: meaningful explanation quality (at least 20 chars and multiple words)
+                if len(raw) >= 20 and len(raw.split()) >= 3:
+                    return LLMResponse(content=raw, provider=f"gemini/{self._model}", is_mock=False)
+
+                logger.warning(
+                    f"[Nexus AI] Gemini explain returned truncated/short response '{raw}' (attempt {attempt + 1}). Retrying..."
+                )
+                if attempt == 0:
+                    prompt = (
+                        f"Provide a complete, multi-sentence technical explanation of what this text means in context. "
+                        f"Do not return only a single word, title, or phrase.\n\n"
+                        f'Text to explain: "{selection}"\n\n'
+                        f"Detailed explanation:"
+                    )
+            except Exception as e:
+                last_error = e
+                logger.warning(f"[Nexus AI] Gemini explain attempt {attempt + 1} failed: {e}")
+
+        if raw and len(raw) >= 15:
             return LLMResponse(content=raw, provider=f"gemini/{self._model}", is_mock=False)
-        except Exception as e:
-            logger.error(f"[Nexus AI] Gemini explain failed: {e}")
-            return LLMResponse(
-                content="Gemini explanation failed. See error field for details.",
-                provider=f"gemini/{self._model}",
-                is_mock=False,
-                raw_error=str(e),
-            )
+
+        logger.error(f"[Nexus AI] Gemini explain ultimately failed: {last_error}")
+        return LLMResponse(
+            content="Gemini explanation failed. See error field for details.",
+            provider=f"gemini/{self._model}",
+            is_mock=False,
+            raw_error=str(last_error) if last_error else "Generated explanation was incomplete or truncated.",
+        )
 
     def chat(self, prompt: str, context: str) -> LLMResponse:
         if self._fallback:

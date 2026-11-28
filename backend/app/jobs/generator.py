@@ -112,20 +112,53 @@ class ApplicationMaterialGenerator:
         # Grounded prompt for real LLM if active
         if not getattr(self.llm, "is_mock", True):
             prompt = (
-                f"Draft a grounded, professional cover letter for {candidate_name} applying to {company} for {role}.\n"
-                f"STRICT RULES: Do not invent employers, dates, metrics, or technologies not listed in the candidate resume context."
+                f"Draft a complete, grounded, professional cover letter for {candidate_name} applying to {company} for the {role} position.\n"
+                f"MANDATORY REQUIREMENTS:\n"
+                f"1. Specifically reference the target company '{company}' and target role '{role}'.\n"
+                f"2. Conclude the letter with the candidate's exact full name:\n"
+                f"Sincerely,\n{candidate_name}\n"
+                f"3. Do NOT use placeholders like [Your Name] or [Candidate Name].\n"
+                f"4. Highlight skills: {top_skills}.\n"
+                f"5. Strictly highlight technologies and achievements from the candidate resume context. Do not invent details."
             )
-            context = f"RESUME:\n{resume_data}\n\nJOB DESCRIPTION:\n{jd_data}"
-            llm_resp = self.llm.chat(prompt, context)
-            if llm_resp.content and not llm_resp.raw_error and len(llm_resp.content) > 50 and company.lower() in llm_resp.content.lower():
-                return {
-                    "material_type": "cover_letter",
-                    "content": llm_resp.content,
-                    "provider": llm_resp.provider,
-                    "is_mock": False,
-                }
+            context = f"RESUME CONTEXT:\n{resume_data}\n\nJOB POSTING CONTEXT:\n{jd_data}"
 
-        # Deterministic grounded template
+            for attempt in range(2):
+                llm_resp = self.llm.chat(prompt, context)
+                content = (llm_resp.content or "").strip()
+                has_company = company.lower() in content.lower()
+                has_candidate = candidate_name.lower() in content.lower()
+
+                # Complete live AI response
+                if not llm_resp.raw_error and len(content) > 100 and has_company and has_candidate:
+                    return {
+                        "material_type": "cover_letter",
+                        "content": content,
+                        "provider": llm_resp.provider,
+                        "is_mock": False,
+                    }
+
+                # If content is substantial and contains company but missed exact candidate sign-off
+                if not llm_resp.raw_error and len(content) > 100 and has_company and not has_candidate:
+                    if attempt == 0:
+                        prompt += (
+                            f"\nCRITICAL: The previous draft omitted candidate name '{candidate_name}'. "
+                            f"You MUST include 'Sincerely,\n{candidate_name}' at the end."
+                        )
+                        continue
+                    else:
+                        # Append the required formal sign-off to ensure completeness
+                        content += f"\n\nSincerely,\n{candidate_name}\n{contact_info}"
+                        return {
+                            "material_type": "cover_letter",
+                            "content": content,
+                            "provider": llm_resp.provider,
+                            "is_mock": False,
+                        }
+
+            logger.warning("[Nexus AI] Live AI cover letter generation incomplete; using grounded template fallback.")
+
+        # Deterministic grounded template (used when mock provider or when live LLM fails)
         letter = COVER_LETTER_TEMPLATE.format(
             company=company,
             role=role,
@@ -136,11 +169,13 @@ class ApplicationMaterialGenerator:
             matched_skills=matched_skills,
             contact_info=contact_info,
         )
+        is_live = not getattr(self.llm, "is_mock", True)
         return {
             "material_type": "cover_letter",
             "content": letter,
-            "provider": getattr(self.llm, "provider_name", "mock"),
-            "is_mock": getattr(self.llm, "is_mock", True),
+            "provider": getattr(self.llm, "provider_name", "mock") if not is_live else f"{getattr(self.llm, 'provider_name', 'gemini')}-fallback-deterministic",
+            "is_mock": True,
+            "fallback_used": is_live,
         }
 
     def generate_recruiter_outreach(self, resume_data: Dict[str, Any], jd_data: Dict[str, Any]) -> Dict[str, Any]:

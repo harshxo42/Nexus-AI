@@ -332,52 +332,87 @@ def test_google_auth_disabled_fails_closed():
 
 
 def test_google_auth_token_claims_validation():
-    """Verify POST /api/v1/auth/google/verify enforces aud, iss, exp, and email_verified claims."""
-    client_id = "test-client-id-123.apps.googleusercontent.com"
-    test_secret = "test_signing_secret_at_least_32_bytes_long_12345"
-    with patch.object(settings, "GOOGLE_OAUTH_ENABLED", True), \
-         patch.object(settings, "GOOGLE_OAUTH_CLIENT_ID", client_id):
+    """Verify POST /api/v1/auth/google/verify enforces RS256 signature, aud (never extension ID), iss, exp, and email_verified."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from unittest.mock import MagicMock
 
-        # 1. Reject invalid audience
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    wrong_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    mock_signing_key = MagicMock()
+    mock_signing_key.key = public_key
+    mock_jwk_client = MagicMock()
+    mock_jwk_client.get_signing_key_from_jwt.return_value = mock_signing_key
+
+    client_id = "test-client-id-123.apps.googleusercontent.com"
+    now = int(time.time())
+
+    with patch.object(settings, "GOOGLE_OAUTH_ENABLED", True), \
+         patch.object(settings, "GOOGLE_OAUTH_CLIENT_ID", client_id), \
+         patch.object(settings, "CHROME_EXTENSION_ID", "abcdefghijklmnopqrstuvwxyzabcdef"), \
+         patch("jwt.PyJWKClient", return_value=mock_jwk_client):
+
+        # 1. Reject forged/tampered signature (signed with wrong RSA key)
+        forged_token = jwt.encode(
+            {"aud": client_id, "iss": "accounts.google.com", "iat": now, "exp": now + 3600, "email_verified": True, "email": "user@google.com", "sub": "12345"},
+            wrong_private_key,
+            algorithm="RS256",
+        )
+        res_forged = client.post("/api/v1/auth/google/verify", json={"id_token": forged_token})
+        assert res_forged.status_code == 401
+
+        # 2. Reject invalid audience & NEVER accept raw Chrome Extension ID as audience
         bad_aud_token = jwt.encode(
-            {"aud": "wrong-client-id", "iss": "accounts.google.com", "exp": time.time() + 3600, "email_verified": True, "email": "user@google.com", "sub": "12345"},
-            test_secret,
-            algorithm="HS256"
+            {"aud": "abcdefghijklmnopqrstuvwxyzabcdef", "iss": "accounts.google.com", "iat": now, "exp": now + 3600, "email_verified": True, "email": "user@google.com", "sub": "12345"},
+            private_key,
+            algorithm="RS256",
         )
         res_bad_aud = client.post("/api/v1/auth/google/verify", json={"id_token": bad_aud_token})
         assert res_bad_aud.status_code == 401
         assert "audience" in res_bad_aud.json()["detail"].lower()
 
-        # 2. Reject unverified email
+        # 3. Reject unverified email
         unverified_email_token = jwt.encode(
-            {"aud": client_id, "iss": "accounts.google.com", "exp": time.time() + 3600, "email_verified": False, "email": "unverified@google.com", "sub": "12345"},
-            test_secret,
-            algorithm="HS256"
+            {"aud": client_id, "iss": "accounts.google.com", "iat": now, "exp": now + 3600, "email_verified": False, "email": "unverified@google.com", "sub": "12345"},
+            private_key,
+            algorithm="RS256",
         )
         res_unverified = client.post("/api/v1/auth/google/verify", json={"id_token": unverified_email_token})
         assert res_unverified.status_code == 401
         assert "verified" in res_unverified.json()["detail"].lower()
 
-        # 3. Reject invalid issuer
+        # 4. Reject invalid issuer
         bad_iss_token = jwt.encode(
-            {"aud": client_id, "iss": "evil-issuer.com", "exp": time.time() + 3600, "email_verified": True, "email": "user@evil.com", "sub": "12345"},
-            test_secret,
-            algorithm="HS256"
+            {"aud": client_id, "iss": "evil-issuer.com", "iat": now, "exp": now + 3600, "email_verified": True, "email": "user@evil.com", "sub": "12345"},
+            private_key,
+            algorithm="RS256",
         )
         res_bad_iss = client.post("/api/v1/auth/google/verify", json={"id_token": bad_iss_token})
         assert res_bad_iss.status_code == 401
         assert "issuer" in res_bad_iss.json()["detail"].lower()
 
-        # 4. Success on valid claims
+        # 5. Reject expired token
+        expired_token = jwt.encode(
+            {"aud": client_id, "iss": "accounts.google.com", "iat": now - 7200, "exp": now - 3600, "email_verified": True, "email": "user@google.com", "sub": "12345"},
+            private_key,
+            algorithm="RS256",
+        )
+        res_expired = client.post("/api/v1/auth/google/verify", json={"id_token": expired_token})
+        assert res_expired.status_code == 401
+        assert "expired" in res_expired.json()["detail"].lower()
+
+        # 6. Success on valid RS256 signed claims using stable sub identifier
         valid_token = jwt.encode(
-            {"aud": client_id, "iss": "accounts.google.com", "exp": time.time() + 3600, "email_verified": True, "email": "valid.user@nexus.test", "sub": "987654321", "name": "Valid User"},
-            test_secret,
-            algorithm="HS256"
+            {"aud": client_id, "iss": "https://accounts.google.com", "iat": now, "exp": now + 3600, "email_verified": True, "email": "valid.user@nexus.test", "sub": "987654321", "name": "Valid User"},
+            private_key,
+            algorithm="RS256",
         )
         res_valid = client.post("/api/v1/auth/google/verify", json={"id_token": valid_token})
         assert res_valid.status_code == 200
         token_data = res_valid.json()
         assert "access_token" in token_data
+        assert token_data["user"]["id"] == "usr_google_987654321"
         assert token_data["user"]["email"] == "valid.user@nexus.test"
         assert token_data["user"]["provider"] == "google"
 

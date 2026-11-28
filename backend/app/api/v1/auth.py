@@ -440,11 +440,61 @@ def get_google_auth_url(redirect_uri: Optional[str] = None, state: Optional[str]
     }
 
 
+GOOGLE_JWKS_URI = "https://www.googleapis.com/oauth2/v3/certs"
+
+
+def _verify_google_id_token_cryptographically(id_token: str, expected_client_id: str) -> Dict[str, Any]:
+    """
+    Cryptographically verifies a Google OpenID Connect ID token using Google's public JWKS (RS256).
+    Never decodes unverified tokens. Strictly enforces aud, iss, exp, iat, and sub.
+    """
+    import jwt as pyjwt
+    try:
+        jwk_client = pyjwt.PyJWKClient(GOOGLE_JWKS_URI)
+        signing_key = jwk_client.get_signing_key_from_jwt(id_token)
+        payload = pyjwt.decode(
+            id_token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=expected_client_id,
+            issuer=["accounts.google.com", "https://accounts.google.com"],
+            options={"require": ["exp", "iat", "sub", "aud", "iss"]},
+        )
+        return payload
+    except pyjwt.ExpiredSignatureError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token has expired.",
+        ) from e
+    except pyjwt.InvalidAudienceError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Google token audience mismatch. Expected {expected_client_id}.",
+        ) from e
+    except pyjwt.InvalidIssuerError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token issuer invalid.",
+        ) from e
+    except pyjwt.PyJWTError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Google ID token cryptographic verification failed: {e}",
+        ) from e
+    except Exception as e:
+        logger.warning(f"[Nexus AI OAuth] JWKS verification error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Failed to verify Google ID token signature against Google JWKS.",
+        ) from e
+
+
 @router.post("/google/verify", response_model=TokenResponse)
 async def verify_google_token(req: GoogleVerifyRequest, db: AsyncSession = Depends(get_db)):
     """
-    Verifies a Google OAuth 2.0 ID token or access token, enforces audience/issuer/expiry claims,
-    and provisions or fetches the user, returning a Nexus JWT token pair.
+    Verifies a Google OAuth 2.0 ID token or access token, enforces cryptographic signature,
+    strict client_id audience, issuer, expiry, and email_verified claims,
+    and provisions or fetches the user using Google's stable sub identifier.
     """
     if not settings.GOOGLE_OAUTH_ENABLED:
         raise HTTPException(
@@ -463,74 +513,63 @@ async def verify_google_token(req: GoogleVerifyRequest, db: AsyncSession = Depen
             detail="Either id_token or access_token must be provided.",
         )
 
-    token_info = None
+    token_info: Optional[Dict[str, Any]] = None
 
-    # Verify via Google TokenInfo API
-    try:
-        import httpx
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            if req.id_token:
-                resp = await client.get(
-                    "https://oauth2.googleapis.com/tokeninfo",
-                    params={"id_token": req.id_token},
-                )
-            else:
+    if req.id_token:
+        # Cryptographic RSA-SHA256 verification against Google JWKS
+        token_info = _verify_google_id_token_cryptographically(
+            req.id_token, settings.GOOGLE_OAUTH_CLIENT_ID
+        )
+    else:
+        # Verify access_token via Google TokenInfo API (no unverified fallback)
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(
                     "https://oauth2.googleapis.com/tokeninfo",
                     params={"access_token": req.access_token},
                 )
-            if resp.status_code == 200:
-                token_info = resp.json()
-            else:
-                logger.warning(f"[Nexus AI OAuth] Google tokeninfo returned status {resp.status_code}: {resp.text}")
-    except Exception as e:
-        logger.warning(f"[Nexus AI OAuth] Google tokeninfo network verification error: {e}")
+                if resp.status_code == 200:
+                    token_info = resp.json()
+                else:
+                    logger.warning(f"[Nexus AI OAuth] Google tokeninfo returned {resp.status_code}")
+        except Exception as e:
+            logger.warning(f"[Nexus AI OAuth] Google tokeninfo network error: {e}")
 
-    # Fallback to local JWT claim decoding if tokeninfo API is unreachable or in tests
-    if not token_info and req.id_token:
-        try:
-            import jwt as pyjwt
-            unverified = pyjwt.decode(req.id_token, options={"verify_signature": False})
-            token_info = unverified
-        except Exception:
-            token_info = None
+        if not token_info:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Failed to verify Google access token with Google Identity Services.",
+            )
 
-    if not token_info:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Failed to verify Google token with Google Identity Services.",
-        )
-
-    # 1. Validate audience (aud)
-    aud = token_info.get("aud")
-    if aud != settings.GOOGLE_OAUTH_CLIENT_ID:
-        if not (settings.CHROME_EXTENSION_ID and aud == settings.CHROME_EXTENSION_ID):
+        # Enforce strict OAuth Client ID audience (never accept raw Chrome Extension ID)
+        aud = token_info.get("aud")
+        if aud != settings.GOOGLE_OAUTH_CLIENT_ID:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=f"Google token audience mismatch. Expected {settings.GOOGLE_OAUTH_CLIENT_ID}, got {aud}.",
             )
 
-    # 2. Validate issuer (iss)
-    iss = token_info.get("iss")
-    if iss not in ("accounts.google.com", "https://accounts.google.com"):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Google token issuer invalid: {iss}.",
-        )
-
-    # 3. Validate expiration (exp)
-    exp = token_info.get("exp")
-    if exp:
+        # Enforce expiration strictly
+        exp = token_info.get("exp")
+        if not exp:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Google token missing expiration claim.",
+            )
         try:
             if float(exp) < time.time():
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Google token has expired.",
                 )
-        except (ValueError, TypeError):
-            pass
+        except (ValueError, TypeError) as e:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Google token contains malformed expiration claim.",
+            ) from e
 
-    # 4. Validate email verification
+    # Validate email verification strictly
     email_verified = token_info.get("email_verified")
     if str(email_verified).lower() not in ("true", "1"):
         raise HTTPException(
@@ -539,7 +578,7 @@ async def verify_google_token(req: GoogleVerifyRequest, db: AsyncSession = Depen
         )
 
     email = token_info.get("email")
-    sub = token_info.get("sub") or token_info.get("user_id")
+    sub = token_info.get("sub")
     name = token_info.get("name") or (email.split("@")[0] if email else "Google User")
     picture = token_info.get("picture")
 

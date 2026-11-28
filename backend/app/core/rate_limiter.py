@@ -50,7 +50,9 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
                 client = redis.Redis(
                     host=settings.REDIS_HOST,
                     port=settings.REDIS_PORT,
-                    socket_connect_timeout=0.2,
+                    password=settings.REDIS_PASSWORD or None,
+                    ssl=settings.REDIS_SSL,
+                    socket_connect_timeout=0.5,
                 )
                 client.ping()
                 self.redis_client = client

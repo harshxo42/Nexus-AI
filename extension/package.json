@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:prod": "tsc && node -e \"process.env.VITE_BUILD_ENV='production'; require('child_process').execSync('npx vite build', {stdio: 'inherit'});\"",
     "lint": "tsc --noEmit",
     "package": "tsc && vite build && node -e \"const { execSync } = require('child_process'); if (process.platform === 'win32') { execSync('powershell -Command \\\"$ProgressPreference = \\'SilentlyContinue\\'; Compress-Archive -Path dist/* -DestinationPath dist/nexus-ai-extension.zip -Force\\\"'); } else { execSync('cd dist && zip -r nexus-ai-extension.zip .'); } console.log('[Nexus AI] Packaged dist/nexus-ai-extension.zip');\""
   },
