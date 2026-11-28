@@ -15,6 +15,7 @@ import os
 import sqlite3
 import logging
 from typing import Any, Optional
+from urllib.parse import quote
 
 from langgraph.checkpoint.memory import MemorySaver
 from backend.app.core.config import settings
@@ -96,8 +97,8 @@ def get_durable_checkpointer(
 
         host = env_host
         port = os.getenv("POSTGRES_PORT") or getattr(settings, "POSTGRES_PORT", 5432)
-        user = os.getenv("POSTGRES_USER") or getattr(settings, "POSTGRES_USER", "nexus_admin")
-        password = os.getenv("POSTGRES_PASSWORD") or getattr(settings, "POSTGRES_PASSWORD", "nexus_secure_pass")
+        user = quote(os.getenv("POSTGRES_USER") or getattr(settings, "POSTGRES_USER", "nexus_admin"), safe="")
+        password = quote(os.getenv("POSTGRES_PASSWORD") or getattr(settings, "POSTGRES_PASSWORD", "nexus_secure_pass"), safe="")
         db = os.getenv("POSTGRES_DB") or getattr(settings, "POSTGRES_DB", "nexus_db")
 
         try:
@@ -127,7 +128,8 @@ def get_durable_checkpointer(
         try:
             from langgraph.checkpoint.postgres import PostgresSaver
             conn_string = (
-                f"postgresql://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}"
+                f"postgresql://{quote(settings.POSTGRES_USER, safe='')}"
+                f":{quote(settings.POSTGRES_PASSWORD, safe='')}"
                 f"@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{settings.POSTGRES_DB}"
             )
             ssl_mode = os.getenv("POSTGRES_SSL_MODE") or getattr(settings, "POSTGRES_SSL_MODE", None)

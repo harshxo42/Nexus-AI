@@ -55,7 +55,7 @@ This guide outlines an actionable, cost-effective cloud deployment plan for **Ne
    CREATE EXTENSION IF NOT EXISTS vector;
    ```
 3. Note connection details: `POSTGRES_HOST`, `POSTGRES_PORT` (`5432`), `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`.
-4. Set `POSTGRES_SSL_MODE=require` so both **SQLAlchemy (`asyncpg`)** and **LangGraph `PostgresSaver` (`psycopg`)** enforce TLS.
+4. Set `POSTGRES_SSL_MODE=require` so **SQLAlchemy (`asyncpg`, `?ssl=require`)**, **Alembic (`psycopg` v3, `?sslmode=require`)**, and **LangGraph `PostgresSaver` (`psycopg` v3, `?sslmode=require`)** all enforce TLS using driver-specific parameters (with URL-encoded credentials).
 
 ### Step 2: Provision Managed Redis (Upstash)
 1. Create a Redis database in [Upstash](https://upstash.com/) with **TLS enabled**.

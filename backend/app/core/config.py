@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List, Optional
+from urllib.parse import quote
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Nexus AI — Agentic Browser Copilot Backend"
@@ -83,9 +84,32 @@ class Settings(BaseSettings):
 
     @property
     def DATABASE_URL(self) -> str:
-        base = f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        """asyncpg URL for SQLAlchemy async engine. Uses ?ssl= (asyncpg-specific)."""
+        user = quote(self.POSTGRES_USER, safe="")
+        password = quote(self.POSTGRES_PASSWORD, safe="")
+        base = f"postgresql+asyncpg://{user}:{password}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         if self.POSTGRES_SSL_MODE:
             base += f"?ssl={self.POSTGRES_SSL_MODE}"
+        return base
+
+    @property
+    def PSYCOPG_DATABASE_URL(self) -> str:
+        """psycopg3 URL for Alembic (sync) migrations. Uses ?sslmode= (psycopg3-compatible)."""
+        user = quote(self.POSTGRES_USER, safe="")
+        password = quote(self.POSTGRES_PASSWORD, safe="")
+        base = f"postgresql+psycopg://{user}:{password}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        if self.POSTGRES_SSL_MODE:
+            base += f"?sslmode={self.POSTGRES_SSL_MODE}"
+        return base
+
+    @property
+    def PSYCOPG_RAW_DSN(self) -> str:
+        """Raw psycopg3 DSN for LangGraph PostgresSaver. Uses ?sslmode= (psycopg3-compatible)."""
+        user = quote(self.POSTGRES_USER, safe="")
+        password = quote(self.POSTGRES_PASSWORD, safe="")
+        base = f"postgresql://{user}:{password}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        if self.POSTGRES_SSL_MODE:
+            base += f"?sslmode={self.POSTGRES_SSL_MODE}"
         return base
 
     def validate_production(self) -> None:
