@@ -38,6 +38,7 @@ class AgentState(BaseModel):
     currentStep: int = 1
     maxSteps: int = 10
     status: str = "PLANNING"
+    decisionEngine: Optional[str] = None
 
 class DecisionEngine(Protocol):
     """Abstract interface for Nexus AI Decision Engines (Gemini, Jev, Mock)."""

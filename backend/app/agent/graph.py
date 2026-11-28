@@ -57,6 +57,7 @@ class AgentGraphState(TypedDict, total=False):
     verificationResult: Optional[Dict[str, Any]]
     stepHistory: List[Dict[str, Any]]
     approvalDecision: Optional[Dict[str, Any]]
+    decisionEngine: Optional[str]
 
 
 def build_nexus_state_graph(engine: DecisionEngine, checkpointer: Optional[Any] = None):
@@ -179,7 +180,15 @@ def build_nexus_state_graph(engine: DecisionEngine, checkpointer: Optional[Any] 
             maxSteps=max_steps,
         )
 
-        action: BrowserAction = engine.decide_next_action(engine_state)
+        # Use session-pinned decision engine if set, otherwise fallback to graph's default engine
+        pinned_engine_name = state.get("decisionEngine")
+        if pinned_engine_name:
+            from backend.app.agent.engine_factory import get_decision_engine
+            active_engine = get_decision_engine(requested_engine=pinned_engine_name)
+        else:
+            active_engine = engine
+
+        action: BrowserAction = active_engine.decide_next_action(engine_state)
         action_dict = action.model_dump()
 
         trace.append({

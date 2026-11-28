@@ -65,8 +65,12 @@ def get_decision_engine(requested_engine: Optional[str] = None) -> DecisionEngin
     return DeterministicMockDecisionAdapter()
 
 
-def build_engine_status(engine: DecisionEngine) -> Dict[str, Any]:
-    """Builds a safe, key-free status summary for the active decision engine."""
+def build_engine_status(engine: DecisionEngine, connectivity_verified: bool = False) -> Dict[str, Any]:
+    """
+    Builds a safe, key-free status summary for the active decision engine.
+    Distinguishes configured credentials ('configured', connectivity_verified=False)
+    from verified live API connectivity ('live', connectivity_verified=True).
+    """
     provider = getattr(engine, "provider_name", "mock")
     is_simulated = bool(getattr(engine, "is_simulated", True))
     is_live = bool(getattr(engine, "is_live", False))
@@ -78,11 +82,11 @@ def build_engine_status(engine: DecisionEngine) -> Dict[str, Any]:
         label = "Gemini — Not Configured (Mock Fallback)"
         status = "not_configured"
     elif provider == "gemini":
-        label = "Gemini — Live"
-        status = "live"
+        label = "Gemini — Live (Verified)" if connectivity_verified else "Gemini — Configured (Unverified)"
+        status = "live" if connectivity_verified else "configured"
     elif provider == "jev":
-        label = "Jev System One — Live"
-        status = "live"
+        label = "Jev System One — Live (Verified)" if connectivity_verified else "Jev System One — Configured (Unverified)"
+        status = "live" if connectivity_verified else "configured"
     elif provider == "jev-mock":
         label = "Jev System One — Demo (Simulated)"
         status = "simulated"
@@ -94,6 +98,7 @@ def build_engine_status(engine: DecisionEngine) -> Dict[str, Any]:
         "engine": provider,
         "is_simulated": is_simulated,
         "is_live": is_live,
+        "connectivity_verified": connectivity_verified if is_live else False,
         "status": status,
         "gemini_configured": has_gemini_key,
         "jev_configured": has_jev_key,
@@ -103,8 +108,8 @@ def build_engine_status(engine: DecisionEngine) -> Dict[str, Any]:
             {
                 "id": "gemini",
                 "name": "Gemini",
-                "status": "live" if has_gemini_key else "not_configured",
-                "badge": "Live" if has_gemini_key else "Not Configured",
+                "status": ("live" if connectivity_verified else "configured") if has_gemini_key else "not_configured",
+                "badge": ("Live (Verified)" if connectivity_verified else "Configured (Unverified)") if has_gemini_key else "Not Configured",
                 "selectable": has_gemini_key or mock_allowed,
             },
             {
@@ -117,8 +122,8 @@ def build_engine_status(engine: DecisionEngine) -> Dict[str, Any]:
             {
                 "id": "jev",
                 "name": "Jev Live",
-                "status": "live" if has_jev_key else "not_configured",
-                "badge": "Live" if has_jev_key else "Not Configured",
+                "status": ("live" if connectivity_verified else "configured") if has_jev_key else "not_configured",
+                "badge": ("Live (Verified)" if connectivity_verified else "Configured (Unverified)") if has_jev_key else "Not Configured",
                 "selectable": has_jev_key,
             },
         ],

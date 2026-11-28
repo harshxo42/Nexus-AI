@@ -7,7 +7,7 @@ import { API_BASE } from '../../config';
 interface EngineOption {
   id: 'gemini' | 'jev-mock' | 'jev';
   name: string;
-  status: 'live' | 'simulated' | 'not_configured' | 'disabled';
+  status: 'live' | 'configured' | 'simulated' | 'not_configured' | 'disabled';
   badge: string;
   selectable: boolean;
 }
@@ -16,7 +16,8 @@ interface EngineStatusResponse {
   engine: string;
   is_simulated: boolean;
   is_live: boolean;
-  status: 'live' | 'simulated' | 'not_configured';
+  connectivity_verified?: boolean;
+  status: 'live' | 'configured' | 'simulated' | 'not_configured';
   gemini_configured: boolean;
   jev_configured: boolean;
   mock_allowed: boolean;
@@ -162,7 +163,7 @@ export const AgentTab: React.FC<AgentTabProps> = ({
                   </div>
                   <div
                     className={`text-[9px] font-medium truncate ${
-                      opt.status === 'live'
+                      opt.status === 'live' || opt.status === 'configured'
                         ? 'text-emerald-600 dark:text-emerald-400'
                         : opt.status === 'simulated'
                         ? 'text-amber-600 dark:text-amber-400'

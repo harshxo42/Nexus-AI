@@ -143,12 +143,14 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the full security design.
 ## Development Status & Decision Engines
 
 - **Default Live Provider:** Google Gemini (`AI_PROVIDER=gemini`, `GEMINI_API_KEY` configured) powers live browser decisions, chat synthesis, and embeddings.
-- **TypeSafe AI Jev (`typesafe-sdk` v0.7.5):** Integrated via `JevDecisionAdapter` with a Decision Engine selector in the extension's **Agent** tab (`GET /api/v1/agent/engine-status`, `POST /api/v1/agent/engine`).
-  - **Jev Mock (Demo / Simulated):** Fully functional in development/demo environments without API credentials; all simulated actions are explicitly labeled `[JEV-SIMULATED]` and blocked in production (`NEXUS_ENV=production`).
+- **User & Session-Scoped Provider Isolation:** Engine selection (`GET /api/v1/agent/engine-status`, `POST /api/v1/agent/engine`) is isolated per authenticated user and pinned to each active LangGraph workflow checkpoint (`decisionEngine`). Switching providers never mutates another user's engine or alters an already approved or pending browser action.
+- **Configured vs. Verified Status:** Live providers distinguish configured credentials (`Configured (Unverified)`, `connectivity_verified: false`) from verified API connectivity (`Live (Verified)`).
+- **TypeSafe AI Jev (`typesafe-sdk` v0.7.5):** Integrated via `JevDecisionAdapter` with a Decision Engine selector in the extension's **Agent** tab.
+  - **Jev Mock (Demo / Simulated):** Functional in development/demo environments without API credentials; all simulated actions are explicitly labeled `[JEV-SIMULATED]` and blocked in production (`NEXUS_ENV=production`).
   - **Jev Live:** Displays as **Not Configured** until `TYPESAFE_API_KEY` is provided.
   - **Future Live Activation:** Set `DECISION_ENGINE=jev` and `TYPESAFE_API_KEY=<your-typesafe-key>` in backend `.env`, then restart the backend. No extension rebuild or API key exposure in the frontend is required.
 
-> Verified: **152 backend tests passed, 16 skipped (sandboxed run; network/DB/live-Jev tests skipped when offline); `test_jev.py`: 6 passed, 1 skipped (live Jev API). 0 TypeScript errors. Vite production build and `nexus-ai-extension.zip` package verified.** The extension requires a local or self-hosted backend.
+> Verified: **Targeted isolation & orchestration suites: 19 passed, 1 skipped (live Jev API test). Installed Chrome Extension Playwright E2E suite: 6 passed. 0 TypeScript errors. Vite production build and `nexus-ai-extension.zip` package verified (zero leaked credentials).** The extension requires a local or self-hosted backend.
 
 ## License
 

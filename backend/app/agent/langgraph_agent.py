@@ -13,6 +13,7 @@ Key Capabilities:
 - Idempotency-aware outcome verification and safe recovery
 """
 import os
+import threading
 import time
 import uuid
 import logging
@@ -45,11 +46,33 @@ class NexusAgentOrchestrator:
         self.checkpointer = checkpointer if checkpointer is not None else get_durable_checkpointer()
         self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
         self.active_sessions: Dict[str, AgentState] = {}
+        self.user_engines: Dict[str, str] = {}
+        self._engine_lock = threading.Lock()
 
     def set_engine(self, engine: DecisionEngine) -> None:
-        """Switches the active DecisionEngine while preserving checkpointer and active sessions."""
+        """
+        Replaces the orchestrator's default fallback DecisionEngine.
+        Note: Per-user selections should use set_user_engine() to avoid mutating shared state.
+        """
         self.engine = engine
         self.graph = build_nexus_state_graph(self.engine, self.checkpointer)
+
+    def set_user_engine(self, user_id: str, engine_name: str) -> DecisionEngine:
+        """Sets the preferred DecisionEngine for a specific user without mutating global/other-user state."""
+        validated = get_decision_engine(requested_engine=engine_name)
+        canonical_name = getattr(validated, "provider_name", engine_name)
+        with self._engine_lock:
+            self.user_engines[user_id] = canonical_name
+        return validated
+
+    def get_user_engine(self, user_id: Optional[str]) -> DecisionEngine:
+        """Returns the DecisionEngine scoped to user_id, or the orchestrator default."""
+        if user_id and user_id not in ("anonymous", "legacy"):
+            with self._engine_lock:
+                selected = self.user_engines.get(user_id)
+            if selected:
+                return get_decision_engine(requested_engine=selected)
+        return self.engine
 
     def close(self) -> None:
         """Closes underlying checkpointer connection if supported."""
@@ -77,9 +100,18 @@ class NexusAgentOrchestrator:
             return f"{user_id}:{session_id}"
         return session_id
 
-    def create_session(self, goal: str, url: str, title: Optional[str] = None, user_id: str = "anonymous") -> Dict[str, Any]:
-        """Initializes a new stateful agent session with user-bound thread ID."""
+    def create_session(
+        self,
+        goal: str,
+        url: str,
+        title: Optional[str] = None,
+        user_id: str = "anonymous",
+        decision_engine: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Initializes a new stateful agent session with user-bound thread ID and pinned engine."""
         session_id = f"sess-{uuid.uuid4().hex[:12]}"
+        with self._engine_lock:
+            pinned_engine = decision_engine or self.user_engines.get(user_id)
         state = AgentState(
             sessionId=session_id,
             userId=user_id,
@@ -87,6 +119,7 @@ class NexusAgentOrchestrator:
             url=url,
             title=title or "Untitled Page",
             status="INITIALIZED",
+            decisionEngine=pinned_engine,
         )
         self.active_sessions[session_id] = state
         return {
@@ -96,6 +129,7 @@ class NexusAgentOrchestrator:
             "url": url,
             "title": title or "Untitled Page",
             "status": "INITIALIZED",
+            "decisionEngine": pinned_engine or getattr(self.engine, "provider_name", "mock"),
             "createdAt": time.time(),
         }
 
@@ -122,16 +156,38 @@ class NexusAgentOrchestrator:
         cleaned_text = raw_state.get("cleanedText", "")
         raw_elements = raw_state.get("elements", [])
 
-        # Ensure session is registered
+        # Ensure session is registered; recover from durable checkpoint if not in memory
+        thread_id_lookup = self._get_thread_id(session_id, user_id)
         if not session_state:
-            session_state = AgentState(
-                sessionId=session_id,
-                userId=user_id,
-                goal=goal,
-                url=url,
-                title=title,
-                status="RUNNING",
-            )
+            snapshot = self.graph.get_state({"configurable": {"thread_id": thread_id_lookup}})
+            if snapshot and snapshot.values:
+                vals = snapshot.values
+                owner_id = vals.get("userId", user_id)
+                if user_id != "anonymous" and owner_id and owner_id not in ("anonymous", "legacy") and owner_id != user_id:
+                    raise PermissionError(f"Access denied: Session '{session_id}' belongs to user '{owner_id}'")
+                session_state = AgentState(
+                    sessionId=session_id,
+                    userId=owner_id,
+                    goal=vals.get("goal", goal),
+                    url=url or vals.get("url", ""),
+                    title=title or vals.get("title", ""),
+                    status=vals.get("status", "RUNNING"),
+                    currentStep=vals.get("currentStep", 1),
+                    stepHistory=vals.get("stepHistory", []),
+                    decisionEngine=vals.get("decisionEngine"),
+                )
+            else:
+                with self._engine_lock:
+                    pinned_engine = self.user_engines.get(user_id)
+                session_state = AgentState(
+                    sessionId=session_id,
+                    userId=user_id,
+                    goal=goal,
+                    url=url,
+                    title=title,
+                    status="RUNNING",
+                    decisionEngine=pinned_engine,
+                )
             self.active_sessions[session_id] = session_state
         else:
             session_state.url = url
@@ -139,7 +195,7 @@ class NexusAgentOrchestrator:
             if user_id != "anonymous" and session_state.userId == "anonymous":
                 session_state.userId = user_id
 
-        # Build LangGraph input state
+        # Build LangGraph input state (preserve pinned decisionEngine across steps)
         graph_input: AgentGraphState = {
             "sessionId": session_id,
             "userId": session_state.userId,
@@ -153,6 +209,7 @@ class NexusAgentOrchestrator:
             "maxSteps": session_state.maxSteps,
             "stepHistory": list(session_state.stepHistory),
             "isApproved": False,
+            "decisionEngine": session_state.decisionEngine,
         }
 
         thread_id = self._get_thread_id(session_id, session_state.userId)
@@ -283,6 +340,7 @@ class NexusAgentOrchestrator:
                     status=vals.get("status", "WAITING_APPROVAL"),
                     currentStep=vals.get("currentStep", 1),
                     stepHistory=vals.get("stepHistory", []),
+                    decisionEngine=vals.get("decisionEngine"),
                 )
                 self.active_sessions[session_id] = session_state
 
@@ -436,6 +494,7 @@ class NexusAgentOrchestrator:
                     status=vals.get("status", "INITIALIZED"),
                     currentStep=vals.get("currentStep", 1),
                     stepHistory=vals.get("stepHistory", []),
+                    decisionEngine=vals.get("decisionEngine"),
                 )
                 self.active_sessions[session_id] = state
             else:
@@ -453,6 +512,7 @@ class NexusAgentOrchestrator:
             "status": state.status,
             "currentStep": state.currentStep,
             "stepHistory": state.stepHistory,
+            "decisionEngine": state.decisionEngine,
         }
 
     def get_checkpoint_state(self, session_id: str, user_id: str = "anonymous") -> Optional[Dict[str, Any]]:

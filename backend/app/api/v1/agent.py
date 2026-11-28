@@ -13,7 +13,7 @@ from typing import Dict, Any, List, Optional
 from backend.app.agent.engine import DecisionEngine
 from backend.app.agent.engine_factory import get_decision_engine, build_engine_status
 from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
-from backend.app.core.auth import get_current_user, extract_user_id
+from backend.app.core.auth import get_current_user, get_optional_current_user, extract_user_id
 from backend.app.db.models import UserModel
 
 router = APIRouter()
@@ -32,26 +32,29 @@ class EngineSelectRequest(BaseModel):
 
 
 @router.get("/engine-status")
-def get_engine_status():
-    """Returns current decision engine status without exposing API keys."""
-    return build_engine_status(orchestrator.engine)
+def get_engine_status(
+    current_user: Optional[UserModel] = Depends(get_optional_current_user),
+):
+    """Returns current user's decision engine status without exposing API keys."""
+    user_id = extract_user_id(current_user)
+    return build_engine_status(orchestrator.get_user_engine(user_id))
 
 
 @router.post("/engine")
 def select_decision_engine(
     req: EngineSelectRequest,
-    current_user: Optional[UserModel] = Depends(get_current_user),
+    current_user: UserModel = Depends(get_current_user),
 ):
-    """Switches the active decision engine for the agent orchestrator."""
+    """Switches the decision engine scoped strictly to the authenticated user."""
+    user_id = extract_user_id(current_user)
     try:
-        new_engine = get_decision_engine(requested_engine=req.engine)
+        user_engine = orchestrator.set_user_engine(user_id=user_id, engine_name=req.engine)
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    orchestrator.set_engine(new_engine)
-    return build_engine_status(orchestrator.engine)
+    return build_engine_status(user_engine)
 
 class AgentSessionCreateRequest(BaseModel):
     goal: str

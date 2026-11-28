@@ -256,3 +256,110 @@ def test_installed_extension_job_copilot_tab():
             context.close()
 
 
+def test_installed_extension_decision_engine_selector_and_simulated_disclaimer():
+    """
+    Verify the installed Chrome extension Agent tab renders the Decision Engine selector,
+    shows Configured/Simulated/Not Configured badges, and displays the simulated-mode disclaimer.
+    """
+    import json
+
+    assert DIST_PATH.exists(), f"Extension build directory '{DIST_PATH}' not found."
+
+    initial_status = {
+        "engine": "gemini",
+        "is_simulated": False,
+        "is_live": True,
+        "connectivity_verified": False,
+        "status": "configured",
+        "gemini_configured": True,
+        "jev_configured": False,
+        "mock_allowed": True,
+        "label": "Gemini — Configured (Unverified)",
+        "available_engines": [
+            {"id": "gemini", "name": "Gemini", "status": "configured", "badge": "Configured (Unverified)", "selectable": True},
+            {"id": "jev-mock", "name": "Jev Mock", "status": "simulated", "badge": "Demo / Simulated", "selectable": True},
+            {"id": "jev", "name": "Jev Live", "status": "not_configured", "badge": "Not Configured", "selectable": False},
+        ],
+    }
+    jev_mock_status = {
+        "engine": "jev-mock",
+        "is_simulated": True,
+        "is_live": False,
+        "connectivity_verified": False,
+        "status": "simulated",
+        "gemini_configured": True,
+        "jev_configured": False,
+        "mock_allowed": True,
+        "label": "Jev System One — Demo (Simulated)",
+        "available_engines": initial_status["available_engines"],
+    }
+
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+            time.sleep(1.5)
+
+            workers = context.service_workers
+            assert len(workers) >= 1
+            ext_id = workers[0].url.split("/")[2]
+
+            sidepanel = context.new_page()
+            sidepanel.route(
+                "**/api/v1/agent/engine-status",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(initial_status),
+                ),
+            )
+            sidepanel.route(
+                "**/api/v1/agent/engine",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(jev_mock_status),
+                ),
+            )
+
+            sidepanel.goto(f"chrome-extension://{ext_id}/index.html")
+            time.sleep(1.0)
+
+            agent_nav = sidepanel.locator("button:has-text('Agent')")
+            assert agent_nav.count() > 0
+            agent_nav.first.click()
+            time.sleep(0.5)
+
+            body_text = sidepanel.inner_text("body")
+            assert "Decision Engine" in body_text
+            assert "Gemini — Configured (Unverified)" in body_text
+            assert "Not Configured" in body_text
+
+            # Verify Jev Live button is disabled when not configured
+            jev_live_btn = sidepanel.locator("button:has-text('Jev Live')")
+            assert jev_live_btn.count() > 0
+            assert jev_live_btn.first.is_disabled()
+
+            # Click Jev Mock and verify simulated-mode disclaimer renders
+            jev_mock_btn = sidepanel.locator("button:has-text('Jev Mock')")
+            assert jev_mock_btn.count() > 0
+            jev_mock_btn.first.click()
+            time.sleep(0.5)
+
+            updated_text = sidepanel.inner_text("body")
+            assert "Jev System One — Demo (Simulated)" in updated_text
+            assert "Demo / Simulated mode active: responses are deterministic and not real TypeSafe Jev API calls." in updated_text
+
+            context.close()
+
+
