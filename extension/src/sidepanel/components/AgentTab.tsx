@@ -114,7 +114,7 @@ export const AgentTab: React.FC<AgentTabProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] overflow-y-auto px-4 py-3 space-y-4">
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-4">
       {/* Decision Engine Selector */}
       <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2">
         <div className="flex items-center justify-between">
@@ -191,12 +191,12 @@ export const AgentTab: React.FC<AgentTabProps> = ({
 
       {/* Agent Task Input */}
       <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center space-x-1.5">
-            <ShieldCheck size={14} className="text-blue-500" />
+            <ShieldCheck size={14} className="text-blue-500 shrink-0" />
             <span>Agentic Browser Workflow</span>
           </span>
-          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 max-w-full truncate">
             Observe → Plan → Decide → Validate → Approve → Execute → Verify
           </span>
         </div>

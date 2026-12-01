@@ -61,13 +61,22 @@ class GeminiDecisionAdapter(DecisionEngine):
         self.is_simulated = not self.is_live
 
     def decide_next_action(self, state: AgentState) -> BrowserAction:
-        if not settings.GEMINI_API_KEY:
+        is_prod_strict = settings.is_production and not settings.ALLOW_MOCK_IN_PRODUCTION
+        if not settings.GEMINI_API_KEY or not settings.GEMINI_API_KEY.strip():
+            if is_prod_strict:
+                raise RuntimeError(
+                    "[Nexus AI Security] GEMINI_API_KEY is missing in production; "
+                    "silent mock fallback is prohibited."
+                )
             logger.info("No GEMINI_API_KEY present; using DeterministicMockDecisionAdapter")
             return self.mock_fallback.decide_next_action(state)
 
         try:
             return self._call_gemini_decide(state)
         except Exception as e:
+            if is_prod_strict:
+                logger.error("Gemini decision engine failed in production: %s", str(e))
+                raise RuntimeError(f"Gemini decision engine failed: {e}") from e
             logger.warning("Gemini decision engine error (%s); falling back to mock adapter", str(e))
             return self.mock_fallback.decide_next_action(state)
 

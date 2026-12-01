@@ -79,6 +79,7 @@ export const LoginModal: React.FC = () => {
           async (redirectUrl) => {
             if (chrome.runtime.lastError || !redirectUrl) {
               setError(chrome.runtime.lastError?.message || 'Google Sign-In was cancelled.');
+              window.dispatchEvent(new CustomEvent('nexus:restore-context'));
               return;
             }
             // Parse token and validate CSRF state from redirect URL hash
@@ -87,6 +88,7 @@ export const LoginModal: React.FC = () => {
             const returnedState = hashParams.get('state');
             if (returnedState !== state) {
               setError('OAuth state mismatch detected. Please try signing in again.');
+              window.dispatchEvent(new CustomEvent('nexus:restore-context'));
               return;
             }
             const idToken = hashParams.get('id_token') || hashParams.get('access_token');
@@ -100,9 +102,11 @@ export const LoginModal: React.FC = () => {
                 const tokenData = await verifyRes.json();
                 setAuth(tokenData.user, tokenData.access_token, tokenData.refresh_token);
                 setIsLoginModalOpen(false);
+                window.dispatchEvent(new CustomEvent('nexus:restore-context'));
               } else {
                 const errJson = await verifyRes.json().catch(() => ({}));
                 setError(errJson.detail || 'Google token verification failed.');
+                window.dispatchEvent(new CustomEvent('nexus:restore-context'));
               }
             }
           }

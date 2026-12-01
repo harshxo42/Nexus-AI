@@ -241,8 +241,18 @@ def get_embedding_provider(name: Optional[str] = None) -> EmbeddingProvider:
         return DeterministicMockEmbeddingProvider(dimension=EMBEDDING_DIM)
 
     provider_type = (name or getattr(settings, "EMBEDDING_PROVIDER", "gemini")).lower()
+    is_prod_strict = settings.is_production and not settings.ALLOW_MOCK_IN_PRODUCTION
     if provider_type == "gemini":
         has_key = bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip())
         if has_key:
             return GeminiEmbeddingProvider(api_key=settings.GEMINI_API_KEY)
+        if is_prod_strict:
+            raise RuntimeError(
+                "[Nexus AI Security] GEMINI_API_KEY is required for embeddings in production; "
+                "mock embeddings cannot be mixed with production pgvector data."
+            )
+    if is_prod_strict:
+        raise RuntimeError(
+            f"[Nexus AI Security] Embedding provider '{provider_type}' is invalid or mock is disabled in production."
+        )
     return DeterministicMockEmbeddingProvider(dimension=EMBEDDING_DIM)

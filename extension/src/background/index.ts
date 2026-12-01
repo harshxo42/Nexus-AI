@@ -30,11 +30,37 @@ chrome.runtime.onInstalled.addListener(async () => {
   });
 });
 
-// Broadcast active tab updates to Side Panel
+function isExcludedOrAuthUrl(url?: string): boolean {
+  if (!url) return true;
+  const lower = url.toLowerCase();
+  return (
+    lower.startsWith('chrome://') ||
+    lower.startsWith('chrome-extension://') ||
+    lower.startsWith('edge://') ||
+    lower.startsWith('about:') ||
+    lower.includes('accounts.google.com') ||
+    lower.includes('.chromiumapp.org') ||
+    lower.includes('/auth/callback') ||
+    lower.includes('/oauth2/')
+  );
+}
+
+async function isNormalBrowserWindow(windowId?: number): Promise<boolean> {
+  if (windowId === undefined) return true;
+  try {
+    const win = await chrome.windows.get(windowId);
+    return win.type === 'normal';
+  } catch {
+    return true;
+  }
+}
+
+// Broadcast active tab updates to Side Panel (excluding OAuth popups and system pages)
 chrome.tabs.onActivated.addListener(async (activeInfo) => {
   try {
+    if (!(await isNormalBrowserWindow(activeInfo.windowId))) return;
     const tab = await chrome.tabs.get(activeInfo.tabId);
-    if (tab && tab.url && !tab.url.startsWith('chrome://')) {
+    if (tab && !isExcludedOrAuthUrl(tab.url)) {
       chrome.runtime.sendMessage({
         type: 'ACTIVE_TAB_CHANGED',
         payload: { tabId: tab.id, url: tab.url, title: tab.title },
@@ -47,9 +73,10 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
   }
 });
 
-// Broadcast completed page loads
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'complete' && tab.url && !tab.url.startsWith('chrome://')) {
+// Broadcast completed page loads for active normal-window tabs
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && tab.active && !isExcludedOrAuthUrl(tab.url)) {
+    if (!(await isNormalBrowserWindow(tab.windowId))) return;
     chrome.runtime.sendMessage({
       type: 'ACTIVE_TAB_UPDATED',
       payload: { tabId, url: tab.url, title: tab.title },
@@ -125,7 +152,7 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
     return true;
   }
 
-  // Forward Page Context and Action requests to the active tab's content script
+  // Forward Page Context and Action requests to the active tab in a normal browser window
   if (
     message.type === 'GET_PAGE_CONTEXT' ||
     message.type === 'GET_SELECTED_TEXT' ||
@@ -133,12 +160,13 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
     message.type === 'EXECUTE_BROWSER_ACTION' ||
     message.type === 'HIGHLIGHT_ELEMENT'
   ) {
-    chrome.tabs.query({ active: true, currentWindow: true }).then(async (tabs) => {
-      const activeTab = tabs[0];
-      if (!activeTab || !activeTab.id || (activeTab.url && activeTab.url.startsWith('chrome://'))) {
+    chrome.tabs.query({ active: true, windowType: 'normal' }).then(async (tabs) => {
+      const activeTab = tabs.find((t) => t.id && !isExcludedOrAuthUrl(t.url)) || tabs[0];
+      if (!activeTab || !activeTab.id || isExcludedOrAuthUrl(activeTab.url)) {
         sendResponse({
           type: 'PAGE_CONTEXT_RESULT',
           requestId: (message as any).requestId || '',
+          skippedAuthOrRestricted: true,
           payload: {
             title: 'System / Restricted Page',
             url: activeTab?.url || '',
@@ -146,7 +174,7 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
             timestamp: Date.now(),
             wordCount: 0,
             hasSelection: false,
-            cleanedText: 'Cannot access internal browser pages (e.g. chrome://) due to browser security restrictions.',
+            cleanedText: 'Cannot access internal browser pages or authentication popups due to security restrictions.',
             headings: [],
             interactiveElementsCount: 0,
           },

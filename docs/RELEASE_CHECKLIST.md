@@ -29,8 +29,10 @@ Follow this checklist prior to packaging and submitting Nexus AI to the Chrome W
    ```
    *Expected: Zero errors.*
 
-3. Package the extension for release:
-   ```bash
+3. Package the extension for release with the production backend URL:
+   ```powershell
+   $env:VITE_BUILD_ENV = "production"
+   $env:VITE_API_URL = "https://nexus-ai-backend-aaja.onrender.com"
    npm run package
    ```
    *Artifact generated:* `extension/dist/nexus-ai-extension.zip`

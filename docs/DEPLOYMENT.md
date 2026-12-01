@@ -77,7 +77,7 @@ Set these exact environment variable names in your cloud provider's secret manag
 | Category | Variable Names |
 |---|---|
 | **App & Env** | `NEXUS_ENV` (`production`), `DEBUG` (`False`), `CORS_ORIGINS` (`["chrome-extension://<EXT_ID>"]`) |
-| **AI Providers** | `AI_PROVIDER` (`gemini`), `DECISION_ENGINE` (`langgraph`), `GEMINI_API_KEY`, `ALLOW_MOCK_IN_PRODUCTION` (`False`), `TYPESAFE_API_KEY` *(optional)* |
+| **AI Providers** | `AI_PROVIDER` (`gemini`), `DECISION_ENGINE` (`gemini`), `GEMINI_API_KEY`, `ALLOW_MOCK_IN_PRODUCTION` (`False`), `TYPESAFE_API_KEY` *(optional)* |
 | **PostgreSQL + TLS** | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SSL_MODE` (`require`) |
 | **Redis + TLS** | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_SSL` (`True`), `RATE_LIMIT_ENABLED` (`True`) |
 | **JWT & OAuth** | `JWT_SECRET`, `JWT_ALGORITHM` (`HS256`), `JWT_ISSUER`, `JWT_AUDIENCE`, `OAUTH_DEV_MODE` (`False`), `GOOGLE_OAUTH_ENABLED` (`True`), `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `CHROME_EXTENSION_ID` |
@@ -120,5 +120,6 @@ Package `extension/dist` into `extension/dist/nexus-ai-extension.zip` for Chrome
   - Startup fails closed (`exit=3`) when `AI_PROVIDER=mock` in `NEXUS_ENV=production` (`ALLOW_MOCK_IN_PRODUCTION=False`).
   - Valid production startup passes `/health` (`200`, `environment: "production"`, `ai_provider: "gemini"`, `decision_engine: "langgraph"`), `/ready` (`200`, `database: "healthy"`, `redis: "healthy"`), and graceful `SIGTERM` shutdown (`exit=0`).
 - **Regression & Secret Scan:**
-  - Sandboxed backend regression (excluding Playwright UI tests): **147 passed, 16 skipped, 0 failed**.
+  - Sandboxed backend regression (excluding Playwright UI tests): **186 passed, 16 skipped, 0 failed** (plus 17/17 Playwright Chromium UI & extraction tests passing).
+  - Note: `DECISION_ENGINE` must be set to `gemini` (or `jev` if `TYPESAFE_API_KEY` is configured); `NexusAgentOrchestrator` always runs the full LangGraph `StateGraph` orchestration regardless of which `DecisionEngine` adapter is selected.
   - Git history & working tree secret scan: **0 real secrets** (only dummy test strings in unit tests).

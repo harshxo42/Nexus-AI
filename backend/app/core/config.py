@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     
     # AI Providers & Engines
     AI_PROVIDER: str = "mock"  # 'mock' | 'gemini' | 'openai'
-    DECISION_ENGINE: str = "mock"  # 'mock' | 'jev' | 'langgraph'
+    DECISION_ENGINE: str = "mock"  # 'mock' | 'gemini' | 'jev' | 'jev-mock'
     EMBEDDING_PROVIDER: str = "gemini"  # 'gemini' | 'mock'
     EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIMENSION: int = 768
@@ -140,12 +140,37 @@ class Settings(BaseSettings):
                 "[Nexus AI Security] Critical: DEBUG must be False in production."
             )
 
-        # 4. Enforce non-mock AI Provider unless explicitly overridden
+        # 4. Enforce non-mock AI Provider and required API keys unless explicitly overridden
         if self.AI_PROVIDER == "mock" and not self.ALLOW_MOCK_IN_PRODUCTION:
             raise ValueError(
                 "[Nexus AI Security] Production error: AI_PROVIDER is set to 'mock'. "
                 "Production requires a live AI provider (e.g. 'gemini'). "
                 "Set ALLOW_MOCK_IN_PRODUCTION=True only if staging mock testing is intended."
+            )
+
+        if self.AI_PROVIDER == "gemini" and not (self.GEMINI_API_KEY and self.GEMINI_API_KEY.strip()):
+            raise ValueError(
+                "[Nexus AI Security] Production error: AI_PROVIDER is 'gemini' but GEMINI_API_KEY is missing."
+            )
+
+        if self.AI_PROVIDER == "openai" and not (self.OPENAI_API_KEY and self.OPENAI_API_KEY.strip()):
+            raise ValueError(
+                "[Nexus AI Security] Production error: AI_PROVIDER is 'openai' but OPENAI_API_KEY is missing."
+            )
+
+        if self.DECISION_ENGINE in ("mock", "jev-mock") and not self.ALLOW_MOCK_IN_PRODUCTION:
+            raise ValueError(
+                f"[Nexus AI Security] Production error: DECISION_ENGINE='{self.DECISION_ENGINE}' is disabled in production."
+            )
+
+        if self.DECISION_ENGINE == "jev" and not (self.TYPESAFE_API_KEY and self.TYPESAFE_API_KEY.strip()):
+            raise ValueError(
+                "[Nexus AI Security] Production error: DECISION_ENGINE='jev' requires TYPESAFE_API_KEY."
+            )
+
+        if self.DECISION_ENGINE == "gemini" and not (self.GEMINI_API_KEY and self.GEMINI_API_KEY.strip()):
+            raise ValueError(
+                "[Nexus AI Security] Production error: DECISION_ENGINE='gemini' requires GEMINI_API_KEY."
             )
 
         # 5. Ensure PostgreSQL host is configured

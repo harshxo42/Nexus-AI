@@ -61,31 +61,31 @@ export const PageContextCard: React.FC<PageContextCardProps> = ({
         </div>
       )}
 
-      <div className="flex items-center gap-1.5 pt-1 border-t border-gray-100 dark:border-gray-800/80">
+      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gray-100 dark:border-gray-800/80">
         <button
           onClick={onSummarize}
-          className="flex-1 py-1.5 px-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-[11px] font-medium rounded-lg flex items-center justify-center space-x-1 transition-colors"
+          className="flex-1 min-w-[92px] py-1.5 px-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-[11px] font-medium rounded-lg flex items-center justify-center space-x-1 transition-colors whitespace-nowrap"
         >
-          <Sparkles size={12} />
+          <Sparkles size={12} className="shrink-0" />
           <span>Summarize</span>
         </button>
 
         {pageContext.hasSelection && (
           <button
             onClick={onExplainSelection}
-            className="flex-1 py-1.5 px-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[11px] font-medium rounded-lg flex items-center justify-center space-x-1 transition-colors"
+            className="flex-1 min-w-[82px] py-1.5 px-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[11px] font-medium rounded-lg flex items-center justify-center space-x-1 transition-colors whitespace-nowrap"
           >
-            <FileText size={12} />
+            <FileText size={12} className="shrink-0" />
             <span>Explain</span>
           </button>
         )}
 
         <button
           onClick={onScanActions}
-          className="flex-1 py-1.5 px-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-[11px] font-medium rounded-lg flex items-center justify-center space-x-1 transition-colors"
+          className="flex-1 min-w-[116px] py-1.5 px-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-[11px] font-medium rounded-lg flex items-center justify-center space-x-1 transition-colors whitespace-nowrap"
         >
-          <MousePointer size={12} />
-          <span>Scan Elements ({interactiveElements.length})</span>
+          <MousePointer size={12} className="shrink-0" />
+          <span>Scan ({interactiveElements.length})</span>
         </button>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Header } from './components/Header';
 import { PageContextCard } from './components/PageContextCard';
 import { ChatTab } from './components/ChatTab';
@@ -26,6 +26,7 @@ export const App: React.FC = () => {
     setPendingApprovalAction,
     addMessage,
     updateLastMessage,
+    replaceLastMessage,
     setIsGenerating,
     addExecutionStep,
     updateExecutionStep,
@@ -33,8 +34,12 @@ export const App: React.FC = () => {
     setBackendConnected,
     setAuth,
     setTokens,
+    setIsLoginModalOpen,
     logout,
   } = useNexusStore();
+
+  const activeRequestAbortRef = useRef<AbortController | null>(null);
+  const contextEpochRef = useRef<number>(0);
 
   // Authenticated fetch wrapper with token injection and automatic refresh
   const authFetch = async (url: string, options: RequestInit = {}): Promise<Response> => {
@@ -72,33 +77,29 @@ export const App: React.FC = () => {
 
   // Load Page Context from Content Script
   const fetchPageContext = () => {
+    const requestEpoch = ++contextEpochRef.current;
     setIsLoadingContext(true);
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage(
         { type: 'GET_PAGE_CONTEXT', requestId: `req-${Date.now()}` },
         (response) => {
+          if (requestEpoch !== contextEpochRef.current) return;
           setIsLoadingContext(false);
+          if (response?.skippedAuthOrRestricted && useNexusStore.getState().pageContext) {
+            // Preserve existing normal-tab webpage context during OAuth popups / restricted tabs
+            return;
+          }
           if (response && response.type === 'PAGE_CONTEXT_RESULT' && response.payload) {
             setPageContext(response.payload);
           } else {
-            console.warn('[Nexus AI] No context returned, setting fallback context.');
-            setPageContext({
-              title: 'Active Webpage',
-              url: 'https://example.com',
-              domain: 'example.com',
-              timestamp: Date.now(),
-              wordCount: 340,
-              hasSelection: false,
-              cleanedText: 'Webpage content extracted via Nexus DOM observer.',
-              headings: [{ level: 1, text: 'Example Page' }],
-              interactiveElementsCount: 12,
-            });
+            console.warn('[Nexus AI] No context returned from active tab.');
           }
         }
       );
     } else {
       // Local dev preview fallback
       setTimeout(() => {
+        if (requestEpoch !== contextEpochRef.current) return;
         setIsLoadingContext(false);
         setPageContext({
           title: 'Nexus AI - Autonomous Browser Copilot',
@@ -156,66 +157,161 @@ export const App: React.FC = () => {
         setBackendConnected(false);
       });
 
+    const handleRestoreContext = () => fetchPageContext();
+    window.addEventListener('nexus:restore-context', handleRestoreContext);
+
     // Listen for tab switch notifications from background service worker
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       const listener = (msg: any) => {
         if (msg.type === 'ACTIVE_TAB_CHANGED' || msg.type === 'ACTIVE_TAB_UPDATED') {
+          if (activeRequestAbortRef.current) {
+            activeRequestAbortRef.current.abort();
+            activeRequestAbortRef.current = null;
+          }
           fetchPageContext();
         }
       };
       chrome.runtime.onMessage.addListener(listener);
-      return () => chrome.runtime.onMessage.removeListener(listener);
+      return () => {
+        window.removeEventListener('nexus:restore-context', handleRestoreContext);
+        chrome.runtime.onMessage.removeListener(listener);
+      };
     }
+    return () => window.removeEventListener('nexus:restore-context', handleRestoreContext);
   }, []);
 
-  // Summarize current page
+  // Summarize current page via real backend AI endpoint
   const handleSummarize = async () => {
-    if (!pageContext) return;
+    if (!pageContext || useNexusStore.getState().isGenerating) return;
+    const contextSnapshot = pageContext;
+    const epochSnapshot = contextEpochRef.current;
+
+    if (activeRequestAbortRef.current) activeRequestAbortRef.current.abort();
+    const controller = new AbortController();
+    activeRequestAbortRef.current = controller;
+
     setIsGenerating(true);
     addMessage({
       role: 'user',
-      content: `Summarize this page: "${pageContext.title}" (${pageContext.domain})`,
+      content: `Summarize this page: "${contextSnapshot.title}" (${contextSnapshot.domain})`,
     });
+    addMessage({ role: 'assistant', content: '' });
 
-    // Add assistant placeholder
-    addMessage({
-      role: 'assistant',
-      content: '',
-    });
+    try {
+      const res = await authFetch(`${API_BASE}/context/summary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          title: contextSnapshot.title,
+          url: contextSnapshot.url,
+          domain: contextSnapshot.domain,
+          cleanedText: contextSnapshot.cleanedText || '',
+        }),
+      });
 
-    // Stream response
-    const summaryText = `### Page Summary: ${pageContext.title}\n\n` +
-      `**Domain:** \`${pageContext.domain}\` • **Length:** ~${pageContext.wordCount} words\n\n` +
-      `**Core Takeaways:**\n` +
-      `1. **Primary Focus:** The page focuses on ${pageContext.headings[0]?.text || pageContext.title}.\n` +
-      `2. **Key Context:** Identified ${pageContext.headings.length} major structural sections with ${pageContext.interactiveElementsCount} interactive controls.\n` +
-      `3. **Key Content Excerpt:** "${pageContext.cleanedText.slice(0, 180)}..."\n\n` +
-      `*Actionable Next Step:* You can assign an automated workflow or ask specific technical questions about this content.`;
+      if (epochSnapshot !== contextEpochRef.current) return;
 
-    let i = 0;
-    const interval = setInterval(() => {
-      const chunk = summaryText.slice(i, i + 8);
-      updateLastMessage(chunk);
-      i += 8;
-      if (i >= summaryText.length) {
-        clearInterval(interval);
-        setIsGenerating(false);
+      if (res.status === 401) {
+        setIsLoginModalOpen(true);
+        replaceLastMessage('**Authentication Required:** Please sign in to summarize pages with Nexus AI.');
+        return;
       }
-    }, 25);
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        replaceLastMessage(`**Summarization Failed (HTTP ${res.status}):** ${data.detail || 'Unexpected backend error.'}`);
+        return;
+      }
+
+      if (data.error) {
+        replaceLastMessage(`**AI Provider Error (${data.provider || 'gemini'}):** ${data.error}`);
+        return;
+      }
+
+      const bullets: string[] = Array.isArray(data.summary_bullets) ? data.summary_bullets : [];
+      const bulletMd = bullets.length > 0 ? bullets.map((b) => `- ${b}`).join('\n') : '_No summary bullets returned._';
+      const noticeLine = data.notice ? `\n\n> _${data.notice}_` : '';
+      const formatted = `### Page Summary: ${data.title || contextSnapshot.title}\n\n${bulletMd}${noticeLine}`;
+      replaceLastMessage(formatted);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        replaceLastMessage('_Request cancelled because the active tab changed._');
+      } else {
+        replaceLastMessage(`**Network Error:** Unable to reach Nexus AI backend (${err?.message || 'connection failed'}).`);
+      }
+    } finally {
+      if (activeRequestAbortRef.current === controller) {
+        activeRequestAbortRef.current = null;
+      }
+      setIsGenerating(false);
+    }
   };
 
-  // Explain selected text
-  const handleExplainSelection = () => {
-    if (!pageContext?.selectedText) return;
+  // Explain selected text via real backend AI endpoint
+  const handleExplainSelection = async () => {
+    if (!pageContext?.selectedText || useNexusStore.getState().isGenerating) return;
+    const selectionSnapshot = pageContext.selectedText;
+    const titleSnapshot = pageContext.title;
+    const urlSnapshot = pageContext.url;
+    const epochSnapshot = contextEpochRef.current;
+
+    if (activeRequestAbortRef.current) activeRequestAbortRef.current.abort();
+    const controller = new AbortController();
+    activeRequestAbortRef.current = controller;
+
+    setIsGenerating(true);
     addMessage({
       role: 'user',
-      content: `Explain selection: "${pageContext.selectedText}"`,
+      content: `Explain selection: "${selectionSnapshot}"`,
     });
-    addMessage({
-      role: 'assistant',
-      content: `**Contextual Analysis of Selected Text:**\n\n> "${pageContext.selectedText}"\n\n` +
-        `This passage represents a key conceptual anchor on **${pageContext.domain}**. It outlines operational constraints and execution sequencing. In the context of browser workflows, this ensures deterministic reliability without arbitrary code injection.`,
-    });
+    addMessage({ role: 'assistant', content: '' });
+
+    try {
+      const res = await authFetch(`${API_BASE}/context/explain`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          selectedText: selectionSnapshot,
+          pageTitle: titleSnapshot,
+          pageUrl: urlSnapshot,
+        }),
+      });
+
+      if (epochSnapshot !== contextEpochRef.current) return;
+
+      if (res.status === 401) {
+        setIsLoginModalOpen(true);
+        replaceLastMessage('**Authentication Required:** Please sign in to explain selected text.');
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        replaceLastMessage(`**Explanation Failed (HTTP ${res.status}):** ${data.detail || 'Unexpected backend error.'}`);
+        return;
+      }
+
+      if (data.error) {
+        replaceLastMessage(`**AI Provider Error (${data.provider || 'gemini'}):** ${data.error}`);
+        return;
+      }
+
+      const noticeLine = data.notice ? `\n\n> _${data.notice}_` : '';
+      replaceLastMessage(`${data.explanation || '_No explanation returned._'}${noticeLine}`);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        replaceLastMessage('_Request cancelled because the active tab changed._');
+      } else {
+        replaceLastMessage(`**Network Error:** Unable to reach Nexus AI backend (${err?.message || 'connection failed'}).`);
+      }
+    } finally {
+      if (activeRequestAbortRef.current === controller) {
+        activeRequestAbortRef.current = null;
+      }
+      setIsGenerating(false);
+    }
   };
 
   // Scan interactive elements
@@ -570,33 +666,135 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleSendMessage = (text: string) => {
+  const handleSendMessage = async (text: string) => {
+    if (!text.trim() || useNexusStore.getState().isGenerating) return;
+    const contextSnapshot = pageContext;
+    const epochSnapshot = contextEpochRef.current;
+
+    if (activeRequestAbortRef.current) activeRequestAbortRef.current.abort();
+    const controller = new AbortController();
+    activeRequestAbortRef.current = controller;
+
     addMessage({ role: 'user', content: text });
+    addMessage({ role: 'assistant', content: '' });
     setIsGenerating(true);
 
-    setTimeout(() => {
-      setIsGenerating(false);
-      addMessage({
-        role: 'assistant',
-        content: `I analyzed your query: "${text}" in the context of **${pageContext?.title || 'this page'}**.\n\n` +
-          `The page contains ${pageContext?.wordCount || 0} words across ${pageContext?.headings.length || 0} sections. ` +
-          `If you'd like me to perform an action on this page or search your RAG knowledge base for related documents, switch to the Agent or Memory tab.`,
+    try {
+      const res = await authFetch(`${API_BASE}/context/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          prompt: text,
+          contextText: contextSnapshot?.cleanedText || '',
+          pageTitle: contextSnapshot?.title || '',
+        }),
       });
-    }, 500);
+
+      if (epochSnapshot !== contextEpochRef.current) return;
+
+      if (res.status === 401) {
+        setIsLoginModalOpen(true);
+        replaceLastMessage('**Authentication Required:** Please sign in to ask questions with Nexus AI.');
+        return;
+      }
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        replaceLastMessage(`**Chat Failed (HTTP ${res.status}):** ${errData.detail || 'Unexpected backend error.'}`);
+        return;
+      }
+
+      if (!res.body) {
+        // Fallback to non-streaming /context/chat if ReadableStream is unavailable
+        const fallbackRes = await authFetch(`${API_BASE}/context/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: text,
+            contextText: contextSnapshot?.cleanedText || '',
+            pageTitle: contextSnapshot?.title || '',
+          }),
+        });
+        const data = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok || data.error) {
+          replaceLastMessage(`**AI Error:** ${data.error || data.detail || `HTTP ${fallbackRes.status}`}`);
+          return;
+        }
+        replaceLastMessage(data.reply || '_No response returned._');
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let receivedAnyContent = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (epochSnapshot !== contextEpochRef.current) {
+          controller.abort();
+          return;
+        }
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payloadStr = line.slice(5).trim();
+          if (payloadStr === '[DONE]') {
+            break;
+          }
+          try {
+            const parsed = JSON.parse(payloadStr);
+            if (parsed.error) {
+              replaceLastMessage(`**AI Provider Error:** ${parsed.error}`);
+              return;
+            }
+            if (typeof parsed.chunk === 'string' && parsed.chunk.length > 0) {
+              receivedAnyContent = true;
+              updateLastMessage(parsed.chunk);
+            }
+          } catch {
+            // Ignore malformed SSE keep-alive lines
+          }
+        }
+      }
+
+      if (!receivedAnyContent) {
+        replaceLastMessage('_No response content was returned by the AI provider._');
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        replaceLastMessage('_Request cancelled because the active tab changed._');
+      } else {
+        replaceLastMessage(`**Network Error:** Unable to reach Nexus AI backend (${err?.message || 'connection failed'}).`);
+      }
+    } finally {
+      if (activeRequestAbortRef.current === controller) {
+        activeRequestAbortRef.current = null;
+      }
+      setIsGenerating(false);
+    }
   };
 
   return (
     <div className="flex flex-col h-screen w-full bg-gray-50 dark:bg-nexus-darkBg select-none">
       <Header onRefreshContext={fetchPageContext} />
 
-      <main className="flex-1 overflow-hidden flex flex-col p-2 space-y-2">
+      <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-2 space-y-2">
         <PageContextCard
           onSummarize={handleSummarize}
           onExplainSelection={handleExplainSelection}
           onScanActions={handleScanActions}
         />
 
-        <div className="flex-1 bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl overflow-hidden shadow-xs">
+        <div className="flex-1 min-h-0 bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl overflow-hidden shadow-xs">
           {activeTabNav === 'chat' && <ChatTab onSendMessage={handleSendMessage} />}
           {activeTabNav === 'agent' && (
             <AgentTab

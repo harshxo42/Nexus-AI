@@ -47,6 +47,7 @@ interface NexusState {
   isGenerating: boolean;
   addMessage: (msg: Omit<ChatMessage, 'id' | 'timestamp'>) => void;
   updateLastMessage: (chunk: string) => void;
+  replaceLastMessage: (content: string) => void;
   setIsGenerating: (generating: boolean) => void;
   clearMessages: () => void;
 
@@ -125,6 +126,17 @@ export const useNexusStore = create<NexusState>((set) => ({
         const last = msgs[msgs.length - 1];
         if (last.role === 'assistant') {
           msgs[msgs.length - 1] = { ...last, content: last.content + chunk };
+        }
+      }
+      return { messages: msgs };
+    }),
+  replaceLastMessage: (content) =>
+    set((state) => {
+      const msgs = [...state.messages];
+      if (msgs.length > 0) {
+        const last = msgs[msgs.length - 1];
+        if (last.role === 'assistant') {
+          msgs[msgs.length - 1] = { ...last, content };
         }
       }
       return { messages: msgs };

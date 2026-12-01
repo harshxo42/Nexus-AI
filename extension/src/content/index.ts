@@ -9,41 +9,133 @@ import {
 console.log('[Nexus AI] Content Script injected into:', window.location.href);
 
 // DOM Sanitization & Context Extractor
+const NOISE_SELECTORS = [
+  'script',
+  'style',
+  'noscript',
+  'iframe',
+  'svg',
+  'nav',
+  'footer',
+  'header',
+  'aside',
+  '[role="navigation"]',
+  '[role="banner"]',
+  '[role="complementary"]',
+  '[role="contentinfo"]',
+  '[aria-hidden="true"]',
+  '[hidden]',
+  '.mw-jump-link',
+  '.vector-header-container',
+  '.vector-column-start',
+  '.vector-column-end',
+  '.vector-page-toolbar',
+  '.mw-editsection',
+  '.navbox',
+  '.vertical-navbox',
+  '.sistersitebox',
+  '.advertisement',
+  '[class*="cookie-banner"]',
+].join(', ');
+
+function findMainContentRoot(): HTMLElement {
+  const candidates = [
+    '#mw-content-text .mw-parser-output',
+    'article',
+    'main',
+    '[role="main"]',
+    '#main-content',
+    '.main-content',
+    '.article-body',
+  ];
+
+  for (const selector of candidates) {
+    const el = document.querySelector(selector) as HTMLElement | null;
+    if (el && (el.innerText || el.textContent || '').trim().length >= 180) {
+      return el;
+    }
+  }
+  return document.body;
+}
+
+function isAuthOrSensitivePage(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.includes('accounts.google.com') ||
+    lower.includes('.chromiumapp.org') ||
+    lower.includes('/oauth') ||
+    lower.includes('/auth/callback')
+  );
+}
+
 function extractPageContext(): PageContext {
   const url = window.location.href;
   const domain = window.location.hostname;
   const title = document.title || 'Untitled Page';
   const timestamp = Date.now();
 
+  if (isAuthOrSensitivePage(url)) {
+    return {
+      title: 'Authentication Page (Protected)',
+      url,
+      domain,
+      timestamp,
+      wordCount: 0,
+      hasSelection: false,
+      cleanedText: '',
+      headings: [],
+      interactiveElementsCount: 0,
+    };
+  }
+
   // Extract selected text if user highlighted anything
   const selection = window.getSelection();
   const selectedText = selection ? selection.toString().trim() : '';
 
-  // Extract headings for page structure
+  // Prioritize main content root (article / main / Wikipedia parser output)
+  const contentRoot = findMainContentRoot();
+  const clone = contentRoot.cloneNode(true) as HTMLElement;
+
+  // Strip navigation, headers, footers, ads, scripts, and hidden nodes
+  clone.querySelectorAll(NOISE_SELECTORS).forEach((node) => node.remove());
+  // Also strip password/hidden inputs so sensitive values never leak
+  clone.querySelectorAll('input[type="password"], input[type="hidden"]').forEach((node) => node.remove());
+
+  // Extract headings from the cleaned main content first
   const headings: Array<{ level: number; text: string }> = [];
-  const headingElements = document.querySelectorAll('h1, h2, h3, h4');
+  const headingElements = clone.querySelectorAll('h1, h2, h3, h4');
   headingElements.forEach((el) => {
-    const text = el.textContent?.trim();
-    if (text) {
+    const text = el.textContent?.replace(/\s+/g, ' ').trim();
+    if (text && text.length > 1) {
       const level = parseInt(el.tagName.replace('H', ''), 10) || 1;
       headings.push({ level, text: text.slice(0, 120) });
     }
   });
 
-  // Extract clean text content (ignoring scripts, styles, noscript, etc.)
-  const clone = document.body.cloneNode(true) as HTMLElement;
-  const removeSelectors = ['script', 'style', 'noscript', 'iframe', 'svg', 'nav', 'footer'];
-  removeSelectors.forEach((sel) => {
-    clone.querySelectorAll(sel).forEach((node) => node.remove());
-  });
+  // Fallback to page h1 if main content root didn't contain it (e.g. Wikipedia h1#firstHeading sits above #mw-content-text)
+  const pageH1 = document.querySelector('h1#firstHeading, main h1, article h1, h1');
+  if (pageH1?.textContent?.trim()) {
+    const h1Text = pageH1.textContent.replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!headings.some((h) => h.text === h1Text)) {
+      headings.unshift({ level: 1, text: h1Text });
+    }
+  }
 
-  // Sanitize text
+  // Extract clean text preserving paragraph boundaries
   const rawText = clone.innerText || clone.textContent || '';
-  const cleanedText = rawText
-    .replace(/\s+/g, ' ')
-    .replace(/\n\s*\n/g, '\n')
-    .trim()
-    .slice(0, 25000); // Protect against enormous DOM payload
+  const normalizedParagraphs = rawText
+    .split(/\n+/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+    .join('\n\n');
+
+  const maxChars = 25000;
+  let cleanedText = normalizedParagraphs;
+  if (cleanedText.length > maxChars) {
+    const slice = cleanedText.slice(0, maxChars);
+    const lastSpace = slice.lastIndexOf(' ');
+    cleanedText = (lastSpace > maxChars - 500 ? slice.slice(0, lastSpace) : slice).trim();
+  }
 
   const words = cleanedText ? cleanedText.split(/\s+/).length : 0;
 
