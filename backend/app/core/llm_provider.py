@@ -10,7 +10,9 @@ Design rules:
 - is_mock=True iff the response came from MockLLMProvider.
 """
 import logging
-from typing import Dict, Any, List, Optional, Iterator, Protocol
+import re
+import time
+from typing import Dict, Any, List, Optional, Iterator, Protocol, Tuple
 from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -22,6 +24,93 @@ logger = logging.getLogger(__name__)
 GEMINI_PRIMARY_MODEL = "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_ENDPOINT_HOST = "generativelanguage.googleapis.com"
+_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s]+")
+
+
+def _sanitize_error_text(text: str) -> str:
+    """Strip any API key query parameters from error/log strings."""
+    return _KEY_PARAM_RE.sub(r"\1[REDACTED]", text or "")
+
+
+class GeminiProviderError(RuntimeError):
+    """Structured error raised by GeminiLLMProvider without silent mock fallback."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_class: str = "upstream_error",
+        status_code: Optional[int] = None,
+        retryable: bool = False,
+        user_message: Optional[str] = None,
+    ):
+        super().__init__(_sanitize_error_text(message))
+        self.error_class = error_class
+        self.status_code = status_code
+        self.retryable = retryable
+        self.user_message = user_message or _sanitize_error_text(message)
+
+
+def classify_gemini_error(
+    status_code: Optional[int],
+    err_msg: str,
+    err_status: str = "",
+) -> Tuple[str, bool, str]:
+    """Classify Gemini API failures into structured categories and retryability."""
+    msg_lower = (err_msg or "").lower()
+    status_upper = (err_status or "").upper()
+
+    if status_code == 400 and (
+        "location is not supported" in msg_lower
+        or "user location" in msg_lower
+        or status_upper == "FAILED_PRECONDITION"
+    ):
+        return (
+            "unsupported_location",
+            False,
+            "Gemini API rejected the request because the backend server region/egress IP is not supported by Google Gemini API.",
+        )
+
+    if status_code in (401, 403) or "api key not valid" in msg_lower or status_upper == "PERMISSION_DENIED":
+        return (
+            "invalid_credentials",
+            False,
+            "Gemini API authentication failed. Please verify the backend GEMINI_API_KEY configuration.",
+        )
+
+    if status_code == 429 or status_upper == "RESOURCE_EXHAUSTED":
+        if "quota" in msg_lower and "per minute" not in msg_lower:
+            return (
+                "quota_exhausted",
+                False,
+                "Gemini API quota has been exhausted. Please retry later or check API billing limits.",
+            )
+        return (
+            "rate_limited",
+            True,
+            "Gemini API rate limit reached temporarily. Please retry shortly.",
+        )
+
+    if status_code == 404:
+        return (
+            "model_unavailable",
+            True,
+            "Configured Gemini model is unavailable; attempting fallback model.",
+        )
+
+    if status_code in (500, 502, 503, 504):
+        return (
+            "upstream_error",
+            True,
+            "Gemini API is experiencing a temporary upstream service error.",
+        )
+
+    return (
+        "upstream_error",
+        False,
+        f"Gemini API request failed (HTTP {status_code or 'unknown'}).",
+    )
 
 
 class LLMResponse:
@@ -147,62 +236,127 @@ class GeminiLLMProvider:
         self._model = GEMINI_PRIMARY_MODEL
 
     def _post(self, model: str, prompt: str, temperature: float = 0.3) -> str:
-        """Make a single generateContent REST call. Raises on failure."""
+        """Make a generateContent REST call with bounded retries for transient errors only."""
         import httpx
+
         url = f"{GEMINI_API_BASE}/{model}:generateContent?key={self.api_key}"
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": 2048},
         }
-        with httpx.Client(timeout=20.0) as client:
-            r = client.post(url, json=payload)
+        max_attempts = 3
+        backoff_seconds = 0.4
 
-        if r.status_code == 200:
-            data = r.json()
-            candidates = data.get("candidates", [])
-            if not candidates:
-                prompt_feedback = data.get("promptFeedback", {})
-                block_reason = prompt_feedback.get("blockReason", "No candidates returned")
-                raise RuntimeError(f"Gemini API returned no candidates. Block reason: {block_reason}")
+        for attempt in range(1, max_attempts + 1):
+            try:
+                with httpx.Client(timeout=20.0) as client:
+                    r = client.post(url, json=payload)
+            except httpx.TimeoutException as exc:
+                if attempt < max_attempts:
+                    logger.warning(
+                        f"[Nexus AI] Gemini generateContent timeout (model={model}, attempt={attempt}/{max_attempts}); retrying."
+                    )
+                    time.sleep(backoff_seconds * (2 ** (attempt - 1)))
+                    continue
+                raise GeminiProviderError(
+                    f"Gemini API request timed out after {max_attempts} attempts: {exc}",
+                    error_class="timeout",
+                    retryable=True,
+                    user_message="Gemini API timed out while generating a response. Please retry.",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise GeminiProviderError(
+                    f"Gemini network error: {exc}",
+                    error_class="upstream_error",
+                    retryable=True,
+                    user_message="Network error communicating with Gemini API.",
+                ) from exc
 
-            candidate = candidates[0]
-            finish_reason = candidate.get("finishReason", "")
-            if finish_reason in ("SAFETY", "RECITATION", "BLOCKLIST"):
-                raise RuntimeError(f"Gemini API generation halted due to finishReason: {finish_reason}")
+            if r.status_code == 200:
+                data = r.json()
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    prompt_feedback = data.get("promptFeedback", {})
+                    block_reason = prompt_feedback.get("blockReason", "No candidates returned")
+                    raise GeminiProviderError(
+                        f"Gemini API returned no candidates. Block reason: {block_reason}",
+                        error_class="upstream_error",
+                        status_code=200,
+                    )
 
-            content = candidate.get("content", {})
-            parts = content.get("parts", [])
-            # Robustly assemble ALL user-facing text parts, excluding internal thinking parts
-            text_parts = [
-                p.get("text", "")
-                for p in parts
-                if "text" in p and not p.get("thought", False)
-            ]
-            full_text = "".join(text_parts).strip()
+                candidate = candidates[0]
+                finish_reason = candidate.get("finishReason", "")
+                if finish_reason in ("SAFETY", "RECITATION", "BLOCKLIST"):
+                    raise GeminiProviderError(
+                        f"Gemini API generation halted due to finishReason: {finish_reason}",
+                        error_class="upstream_error",
+                        status_code=200,
+                    )
 
-            if finish_reason == "MAX_TOKENS":
+                content = candidate.get("content", {})
+                parts = content.get("parts", [])
+                # Robustly assemble ALL user-facing text parts, excluding internal thinking parts
+                text_parts = [
+                    p.get("text", "")
+                    for p in parts
+                    if "text" in p and not p.get("thought", False)
+                ]
+                full_text = "".join(text_parts).strip()
+
+                if finish_reason == "MAX_TOKENS":
+                    logger.warning(
+                        f"[Nexus AI] Gemini response reached MAX_TOKENS limit (model={model}, chars={len(full_text)})."
+                    )
+                    if len(full_text) < 20:
+                        raise GeminiProviderError(
+                            "Gemini API response truncated by MAX_TOKENS with insufficient output.",
+                            error_class="upstream_error",
+                            status_code=200,
+                        )
+
+                if not full_text:
+                    raise GeminiProviderError(
+                        f"Gemini API candidate returned empty text content (finishReason: {finish_reason})",
+                        error_class="upstream_error",
+                        status_code=200,
+                    )
+
+                return full_text
+
+            # Try fallback model once if primary gave 404 or 503
+            if r.status_code in (404, 503) and model == GEMINI_PRIMARY_MODEL:
                 logger.warning(
-                    f"[Nexus AI] Gemini response reached MAX_TOKENS limit (model={model}, chars={len(full_text)})."
+                    f"[Nexus AI] Gemini primary model {model} returned {r.status_code}, "
+                    f"retrying with {GEMINI_FALLBACK_MODEL}"
                 )
-                if len(full_text) < 20:
-                    raise RuntimeError("Gemini API response truncated by MAX_TOKENS with insufficient output.")
+                return self._post(GEMINI_FALLBACK_MODEL, prompt, temperature)
 
-            if not full_text:
-                raise RuntimeError(f"Gemini API candidate returned empty text content (finishReason: {finish_reason})")
+            try:
+                err_obj = r.json().get("error", {})
+                err_msg = err_obj.get("message", r.text[:300])
+                err_status = err_obj.get("status", "")
+            except Exception:
+                err_msg = r.text[:300]
+                err_status = ""
 
-            return full_text
+            error_class, retryable, user_message = classify_gemini_error(r.status_code, err_msg, err_status)
+            if retryable and attempt < max_attempts:
+                logger.warning(
+                    f"[Nexus AI] Gemini transient {error_class} HTTP {r.status_code} "
+                    f"(model={model}, attempt={attempt}/{max_attempts}); backing off."
+                )
+                time.sleep(backoff_seconds * (2 ** (attempt - 1)))
+                continue
 
-        # Try fallback model once if primary gave 404 or 503
-        if r.status_code in (404, 503) and model == GEMINI_PRIMARY_MODEL:
-            logger.warning(
-                f"[Nexus AI] Gemini primary model {model} returned {r.status_code}, "
-                f"retrying with {GEMINI_FALLBACK_MODEL}"
+            raise GeminiProviderError(
+                f"Gemini API HTTP {r.status_code} ({error_class}): {err_msg}",
+                error_class=error_class,
+                status_code=r.status_code,
+                retryable=retryable,
+                user_message=user_message,
             )
-            return self._post(GEMINI_FALLBACK_MODEL, prompt, temperature)
 
-        # Surface the actual error — do NOT silently mock
-        err_msg = r.json().get("error", {}).get("message", r.text[:300])
-        raise RuntimeError(f"Gemini API HTTP {r.status_code}: {err_msg}")
+        raise GeminiProviderError("Gemini API request failed after retries.", error_class="upstream_error")
 
     def _stream(self, model: str, prompt: str) -> Iterator[str]:
         """Stream generateContent via SSE. Yields text chunks as they arrive."""
@@ -212,22 +366,57 @@ class GeminiLLMProvider:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2048},
         }
-        with httpx.Client(timeout=30.0) as client:
-            with client.stream("POST", url, json=payload) as response:
-                if response.status_code != 200:
-                    err = response.read().decode()[:200]
-                    raise RuntimeError(f"Gemini stream HTTP {response.status_code}: {err}")
-                for line in response.iter_lines():
-                    if line.startswith("data: "):
-                        import json as _json
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                with client.stream("POST", url, json=payload) as response:
+                    if response.status_code != 200:
+                        raw_body = response.read().decode(errors="replace")[:300]
+                        err_msg = raw_body
+                        err_status = ""
                         try:
-                            chunk = _json.loads(line[6:])
-                            parts = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                            for part in parts:
-                                if "text" in part and not part.get("thought", False):
-                                    yield part["text"]
+                            import json as _json
+                            err_obj = _json.loads(raw_body).get("error", {})
+                            err_msg = err_obj.get("message", raw_body)
+                            err_status = err_obj.get("status", "")
                         except Exception:
-                            continue
+                            pass
+                        error_class, retryable, user_message = classify_gemini_error(
+                            response.status_code, err_msg, err_status
+                        )
+                        raise GeminiProviderError(
+                            f"Gemini stream HTTP {response.status_code} ({error_class}): {err_msg}",
+                            error_class=error_class,
+                            status_code=response.status_code,
+                            retryable=retryable,
+                            user_message=user_message,
+                        )
+                    for line in response.iter_lines():
+                        if line.startswith("data: "):
+                            import json as _json
+                            try:
+                                chunk = _json.loads(line[6:])
+                                parts = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                                for part in parts:
+                                    if "text" in part and not part.get("thought", False):
+                                        yield part["text"]
+                            except Exception:
+                                continue
+        except GeminiProviderError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise GeminiProviderError(
+                f"Gemini stream timed out: {exc}",
+                error_class="timeout",
+                retryable=True,
+                user_message="Gemini stream timed out.",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise GeminiProviderError(
+                f"Gemini stream interrupted: {exc}",
+                error_class="stream_interrupted",
+                retryable=False,
+                user_message="Gemini stream connection was interrupted.",
+            ) from exc
 
     # ── Public methods ──────────────────────────────────────────────────────
 
@@ -302,6 +491,11 @@ class GeminiLLMProvider:
                         f'Text to explain: "{selection}"\n\n'
                         f"Detailed explanation:"
                     )
+            except GeminiProviderError as e:
+                last_error = e
+                logger.warning(f"[Nexus AI] Gemini explain attempt {attempt + 1} failed ({e.error_class}): {e}")
+                if not e.retryable:
+                    break
             except Exception as e:
                 last_error = e
                 logger.warning(f"[Nexus AI] Gemini explain attempt {attempt + 1} failed: {e}")
@@ -311,7 +505,7 @@ class GeminiLLMProvider:
 
         logger.error(f"[Nexus AI] Gemini explain ultimately failed: {last_error}")
         return LLMResponse(
-            content="Gemini explanation failed. See error field for details.",
+            content=f"Gemini explanation failed: {getattr(last_error, 'user_message', 'See error field for details.')}",
             provider=f"gemini/{self._model}",
             is_mock=False,
             raw_error=str(last_error) if last_error else "Generated explanation was incomplete or truncated.",
@@ -333,6 +527,14 @@ class GeminiLLMProvider:
             )
             raw = self._post(self._model, full_prompt)
             return LLMResponse(content=raw, provider=f"gemini/{self._model}", is_mock=False)
+        except GeminiProviderError as e:
+            logger.error(f"[Nexus AI] Gemini chat failed ({e.error_class}): {e}")
+            return LLMResponse(
+                content=f"Gemini chat failed: {e.user_message}",
+                provider=f"gemini/{self._model}",
+                is_mock=False,
+                raw_error=str(e),
+            )
         except Exception as e:
             logger.error(f"[Nexus AI] Gemini chat failed: {e}")
             return LLMResponse(
@@ -356,9 +558,12 @@ class GeminiLLMProvider:
         )
         try:
             yield from self._stream(self._model, full_prompt)
+        except GeminiProviderError as e:
+            logger.error(f"[Nexus AI] Gemini stream_chat failed ({e.error_class}): {e}")
+            yield f"[Error:{e.error_class}] {e.user_message}"
         except Exception as e:
             logger.error(f"[Nexus AI] Gemini stream_chat failed: {e}")
-            yield f"[Error] Gemini streaming failed: {e}"
+            yield f"[Error] Gemini streaming failed: {_sanitize_error_text(str(e))}"
 
 
 # ---------------------------------------------------------------------------
@@ -481,3 +686,103 @@ def get_llm_provider(name: Optional[str] = None) -> BaseLLMProvider:
     if settings.is_production and not settings.ALLOW_MOCK_IN_PRODUCTION:
         raise PermissionError("Mock LLM provider is disabled in production.")
     return MockLLMProvider()
+
+
+def run_gemini_startup_diagnostic() -> Dict[str, Any]:
+    """
+    Opt-in startup diagnostic for Gemini connectivity and streaming.
+    Runs ONLY when GEMINI_DIAGNOSTICS_ENABLED=true. Never logs API keys or user data.
+    """
+    if not settings.GEMINI_DIAGNOSTICS_ENABLED:
+        return {"enabled": False, "status": "skipped"}
+
+    if (settings.AI_PROVIDER or "").lower() != "gemini" or not (settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip()):
+        logger.info(
+            "[Nexus AI Diagnostic] provider=%s gemini_key_present=%s status=skipped",
+            settings.AI_PROVIDER,
+            bool(settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip()),
+        )
+        return {"enabled": True, "status": "skipped", "reason": "gemini_not_active_or_key_missing"}
+
+    import httpx
+
+    api_key = settings.GEMINI_API_KEY.strip()
+    model = GEMINI_PRIMARY_MODEL
+    payload = {
+        "contents": [{"parts": [{"text": "Reply with OK."}]}],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 8},
+    }
+    result: Dict[str, Any] = {
+        "enabled": True,
+        "provider": "gemini",
+        "model": model,
+        "endpoint_host": GEMINI_ENDPOINT_HOST,
+    }
+
+    # 1) Non-streaming generateContent check
+    gen_start = time.monotonic()
+    try:
+        gen_url = f"{GEMINI_API_BASE}/{model}:generateContent?key={api_key}"
+        with httpx.Client(timeout=5.0) as client:
+            resp = client.post(gen_url, json=payload)
+        result["generate_status"] = resp.status_code
+        result["generate_latency_ms"] = round((time.monotonic() - gen_start) * 1000, 1)
+        if resp.status_code != 200:
+            err_obj = {}
+            try:
+                err_obj = resp.json().get("error", {})
+            except Exception:
+                pass
+            err_class, _, _ = classify_gemini_error(
+                resp.status_code,
+                err_obj.get("message", resp.text[:200]),
+                err_obj.get("status", ""),
+            )
+            result["generate_error_class"] = err_class
+        else:
+            result["generate_error_class"] = "none"
+    except httpx.TimeoutException:
+        result["generate_status"] = 0
+        result["generate_latency_ms"] = round((time.monotonic() - gen_start) * 1000, 1)
+        result["generate_error_class"] = "timeout"
+    except Exception:
+        result["generate_status"] = 0
+        result["generate_latency_ms"] = round((time.monotonic() - gen_start) * 1000, 1)
+        result["generate_error_class"] = "upstream_error"
+
+    # 2) Streaming streamGenerateContent check
+    stream_start = time.monotonic()
+    try:
+        stream_url = f"{GEMINI_API_BASE}/{model}:streamGenerateContent?alt=sse&key={api_key}"
+        with httpx.Client(timeout=5.0) as client:
+            with client.stream("POST", stream_url, json=payload) as sresp:
+                result["stream_status"] = sresp.status_code
+                result["stream_latency_ms"] = round((time.monotonic() - stream_start) * 1000, 1)
+                if sresp.status_code != 200:
+                    raw = sresp.read().decode(errors="replace")[:200]
+                    err_class, _, _ = classify_gemini_error(sresp.status_code, raw, "")
+                    result["stream_error_class"] = err_class
+                else:
+                    result["stream_error_class"] = "none"
+    except httpx.TimeoutException:
+        result["stream_status"] = 0
+        result["stream_latency_ms"] = round((time.monotonic() - stream_start) * 1000, 1)
+        result["stream_error_class"] = "timeout"
+    except Exception:
+        result["stream_status"] = 0
+        result["stream_latency_ms"] = round((time.monotonic() - stream_start) * 1000, 1)
+        result["stream_error_class"] = "stream_interrupted"
+
+    logger.info(
+        "[Nexus AI Diagnostic] provider=%s model=%s host=%s gen_status=%s gen_err=%s gen_ms=%s stream_status=%s stream_err=%s stream_ms=%s",
+        result["provider"],
+        result["model"],
+        result["endpoint_host"],
+        result.get("generate_status"),
+        result.get("generate_error_class"),
+        result.get("generate_latency_ms"),
+        result.get("stream_status"),
+        result.get("stream_error_class"),
+        result.get("stream_latency_ms"),
+    )
+    return result

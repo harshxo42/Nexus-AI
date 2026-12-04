@@ -175,15 +175,29 @@ def test_gemini_fallback_model_retry_on_404():
     assert len(resp.bullets) >= 2
 
 
-@pytest.mark.skipif(not _LIVE, reason="Live invalid key test requires internet connectivity.")
+@pytest.mark.skipif(
+    not _LIVE,
+    reason="Live invalid key test requires internet connectivity.",
+)
 def test_gemini_live_invalid_key_rejected():
-    """Real live call with intentionally invalid key confirms rejection without silent mock."""
-    provider = GeminiLLMProvider(api_key="AIzaSy_DEFINITELY_INVALID_KEY_12345")
-    resp = provider.summarize(title="Test", domain="test.com", text="Sample content")
+    """Verify invalid API key rejection without silent mock fallback."""
+
+    provider = GeminiLLMProvider(api_key="invalid")
+
+    resp = provider.summarize(
+        title="Test",
+        domain="test.com",
+        text="Sample content",
+    )
+
     assert resp.is_mock is False
     assert resp.raw_error is not None
-    assert ("400" in resp.raw_error or "API key not valid" in resp.raw_error or "INVALID" in resp.raw_error)
 
+    assert (
+        "400" in resp.raw_error
+        or "API key not valid" in resp.raw_error
+        or "INVALID" in resp.raw_error
+    ), resp.raw_error
 
 @pytest.mark.skipif(not _LIVE, reason="Live Gemini test requires GEMINI_API_KEY + network.")
 def test_gemini_live_summarize():

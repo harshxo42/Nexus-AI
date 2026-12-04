@@ -130,7 +130,11 @@ async def upload_resume(
     Validates file integrity, sanitizes PII, extracts structured entities, and stores with embeddings.
     """
     effective_user = await resolve_effective_user(user, db)
+    if not file.filename:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Resume filename is required.")
     content = await file.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded resume file is empty.")
 
     try:
         parsed_doc = ResumeParser.parse_document(file.filename, content)
@@ -261,11 +265,15 @@ async def match_job(
     """
     effective_user = await resolve_effective_user(user, db)
 
-    # 1. Resolve JD data
-    if req.jobData:
-        jd_data = req.jobData
-    elif req.jobDescription:
-        jd_data = JobDescriptionExtractor.extract_job_details(req.jobDescription)
+    # 1. Resolve JD data: merge extracted JD skills/metadata with explicit JobContext fields
+    if req.jobDescription and req.jobDescription.strip():
+        extracted_jd = JobDescriptionExtractor.extract_job_details(req.jobDescription)
+        if req.jobData:
+            jd_data = {**extracted_jd, **{k: v for k, v in req.jobData.items() if v}}
+        else:
+            jd_data = extracted_jd
+    elif req.jobData:
+        jd_data = dict(req.jobData)
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Either jobData or jobDescription must be provided.")
 
@@ -341,24 +349,30 @@ async def generate_materials(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No resume available for material generation.")
         resume_data = user_resumes[0].parsed_data
 
-    # Resolve JD data
-    if req.jobData:
-        jd_data = req.jobData
-    elif req.jobDescription:
-        jd_data = JobDescriptionExtractor.extract_job_details(req.jobDescription)
+    # Resolve JD data: combine extracted JD skills/metadata with explicit JobContext fields
+    if req.jobDescription and req.jobDescription.strip():
+        extracted_jd = JobDescriptionExtractor.extract_job_details(req.jobDescription)
+        if req.jobData:
+            jd_data = {**extracted_jd, **{k: v for k, v in req.jobData.items() if v}}
+        else:
+            jd_data = extracted_jd
+    elif req.jobData:
+        jd_data = dict(req.jobData)
     else:
-        jd_data = {
-            "title": "Software Engineer",
-            "company": "Target Company",
-            "required_skills": ["Python", "FastAPI", "React", "Docker"],
-        }
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Job title, company, and description are required to generate grounded materials.",
+        )
 
-    res = material_generator.generate(
-        material_type=req.materialType,
-        resume_data=resume_data,
-        jd_data=jd_data,
-        custom_prompt=req.customPrompt,
-    )
+    try:
+        res = material_generator.generate(
+            material_type=req.materialType,
+            resume_data=resume_data,
+            jd_data=jd_data,
+            custom_prompt=req.customPrompt,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return res
 
 
@@ -404,6 +418,19 @@ async def add_application(
 ):
     """Track a new job application in the user's board."""
     effective_user = await resolve_effective_user(user, db)
+
+    if req.resume_id is not None:
+        resume = await get_resume(
+            db,
+            resume_id=req.resume_id,
+            user_id=effective_user.id,
+        )
+        if not resume:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Specified resume not found.",
+            )
+
     app = await create_job_application(
         db=db,
         user_id=effective_user.id,

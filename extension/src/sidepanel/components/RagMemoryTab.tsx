@@ -10,9 +10,15 @@ import {
   AlertCircle,
   RefreshCw,
   Layers,
+  Copy,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
 import { BACKEND_URL } from '../../config';
+import { authFetch } from '../utils/authFetch';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface SavedDocument {
   id: number;
@@ -82,6 +88,7 @@ export const RagMemoryTab: React.FC = () => {
   // Semantic Search state
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -90,6 +97,8 @@ export const RagMemoryTab: React.FC = () => {
   const [isAsking, setIsAsking] = useState(false);
   const [ragAnswer, setRagAnswer] = useState<RAGAnswer | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const [expandedSources, setExpandedSources] = useState<Record<number, boolean>>({});
 
   // Fetch documents on mount or auth change
   useEffect(() => {
@@ -100,16 +109,17 @@ export const RagMemoryTab: React.FC = () => {
     setIsLoadingDocs(true);
     setDocsError(null);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/rag/documents?limit=50`, {
+      const res = await authFetch(`${BACKEND_URL}/api/v1/rag/documents?limit=50`, {
         headers: getHeaders(),
       });
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `HTTP ${res.status}: ${res.statusText}`);
       }
       const data = await res.json();
       setDocuments(data.documents || []);
     } catch (err: any) {
-      setDocsError('Unable to connect to backend memory. Ensure FastAPI is running on port 8000.');
+      setDocsError(err?.message || 'Unable to connect to backend memory.');
     } finally {
       setIsLoadingDocs(false);
     }
@@ -122,7 +132,7 @@ export const RagMemoryTab: React.FC = () => {
     setSaveSuccess(false);
 
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/rag/index`, {
+      const res = await authFetch(`${BACKEND_URL}/api/v1/rag/index`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -152,26 +162,28 @@ export const RagMemoryTab: React.FC = () => {
 
   const handleDeleteDocument = async (id: number) => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/rag/documents/${id}`, {
+      const res = await authFetch(`${BACKEND_URL}/api/v1/rag/documents/${id}`, {
         method: 'DELETE',
         headers: getHeaders(),
       });
       if (res.ok) {
-        setDocuments(documents.filter((d) => d.id !== id));
+        setDocuments((prev) => prev.filter((d) => d.id !== id));
+        setSearchResults((prev) => prev.filter((r) => r.document_id !== id));
       }
     } catch (err) {
       console.error('Delete error:', err);
     }
   };
 
-  const handleSemanticSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSemanticSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!searchQuery.trim()) return;
 
     setIsSearching(true);
+    setHasSearched(true);
     setSearchError(null);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/rag/search`, {
+      const res = await authFetch(`${BACKEND_URL}/api/v1/rag/search`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
@@ -181,13 +193,14 @@ export const RagMemoryTab: React.FC = () => {
       });
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `HTTP ${res.status}`);
       }
 
       const data = await res.json();
       setSearchResults(data.results || []);
     } catch (err: any) {
-      setSearchError('Search failed. Check backend connection.');
+      setSearchError(err?.message || 'Search failed. Check backend connection.');
     } finally {
       setIsSearching(false);
     }
@@ -200,15 +213,16 @@ export const RagMemoryTab: React.FC = () => {
     setIsAsking(true);
     setAskError(null);
     setRagAnswer(null);
+    setCopiedAnswer(false);
 
     try {
-      const res = await fetch(`${BACKEND_URL}/api/v1/rag/ask`, {
+      const res = await authFetch(`${BACKEND_URL}/api/v1/rag/ask`, {
         method: 'POST',
         headers: getHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           question: askQuestion.trim(),
           top_k: 4,
-          min_similarity: 0.35,
+          min_similarity: 0.45,
         }),
       });
 
@@ -227,7 +241,7 @@ export const RagMemoryTab: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] overflow-y-auto px-4 py-3 space-y-4">
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-4 select-text">
       {/* 1. Ingest Current Webpage Card */}
       <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2">
         <div className="flex items-center justify-between">
@@ -399,35 +413,56 @@ export const RagMemoryTab: React.FC = () => {
           </form>
 
           {searchError && (
-            <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 text-xs text-red-600">
-              {searchError}
+            <div className="p-2 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 flex items-center justify-between text-xs text-red-600 dark:text-red-400">
+              <span>{searchError}</span>
+              <button
+                type="button"
+                onClick={() => handleSemanticSearch()}
+                className="px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/50 font-medium text-[11px]"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {!isSearching && hasSearched && !searchError && searchResults.length === 0 && (
+            <div className="p-3 rounded-lg border border-dashed border-gray-200 dark:border-gray-700 text-center text-xs text-gray-500 dark:text-gray-400">
+              {documents.length === 0
+                ? 'No saved documents available. Index a webpage first to search your knowledge memory.'
+                : `No relevant results found for "${searchQuery}".`}
             </div>
           )}
 
           {searchResults.length > 0 && (
             <div className="space-y-2 max-h-[300px] overflow-y-auto">
               <span className="text-[11px] font-semibold text-gray-700 dark:text-gray-300">
-                Top {searchResults.length} Semantic Matches:
+                Found {searchResults.length} Semantic Match{searchResults.length === 1 ? '' : 'es'}:
               </span>
               {searchResults.map((r) => (
                 <div
                   key={r.chunk_id}
                   className="p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/40 space-y-1.5"
                 >
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-gray-800 dark:text-gray-200 truncate max-w-[180px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-gray-800 dark:text-gray-200 truncate">
                       {r.title}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300">
-                      {Math.round(r.similarity * 100)}% Match
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 shrink-0">
+                      Similarity: {Math.round(r.similarity * 100)}%
                     </span>
                   </div>
                   <p className="text-[11px] text-gray-600 dark:text-gray-300 line-clamp-3">
                     {r.content}
                   </p>
-                  <div className="text-[10px] text-gray-400 truncate">
-                    {r.url}
-                  </div>
+                  <a
+                    href={r.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center space-x-1 text-[10px] text-blue-500 hover:underline break-all"
+                  >
+                    <span className="truncate max-w-[230px]">{r.url}</span>
+                    <ExternalLink size={9} />
+                  </a>
                 </div>
               ))}
             </div>
@@ -480,14 +515,36 @@ export const RagMemoryTab: React.FC = () => {
 
           {ragAnswer && (
             <div className="p-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/40 space-y-3">
-              <div className="space-y-1">
-                <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">
-                  Grounded Answer
-                </span>
-                <p className="text-xs text-gray-900 dark:text-gray-100 whitespace-pre-wrap leading-relaxed">
-                  {ragAnswer.answer}
-                </p>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">
+                    Grounded Answer
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await copyTextToClipboard(ragAnswer.answer);
+                      if (res.ok) {
+                        setCopiedAnswer(true);
+                        setTimeout(() => setCopiedAnswer(false), 2000);
+                      }
+                    }}
+                    className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-800 text-[10px] text-gray-500 dark:text-gray-400"
+                  >
+                    {copiedAnswer ? <Check size={10} className="text-emerald-500" /> : <Copy size={10} />}
+                    <span>{copiedAnswer ? 'Copied' : 'Copy Answer'}</span>
+                  </button>
+                </div>
+                <div className="text-xs text-gray-900 dark:text-gray-100 leading-relaxed">
+                  <MarkdownRenderer content={ragAnswer.answer} />
+                </div>
               </div>
+
+              {!ragAnswer.sufficient_evidence && ragAnswer.sources.length === 0 && (
+                <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-[11px] text-amber-800 dark:text-amber-300">
+                  Insufficient evidence in saved documents to support citations for this query.
+                </div>
+              )}
 
               {ragAnswer.sources.length > 0 && (
                 <div className="space-y-1.5 pt-2 border-t border-gray-200 dark:border-gray-700">
@@ -495,33 +552,46 @@ export const RagMemoryTab: React.FC = () => {
                     Cited Sources ({ragAnswer.sources.length})
                   </span>
                   <div className="space-y-1.5">
-                    {ragAnswer.sources.map((s) => (
+                    {ragAnswer.sources.map((s) => {
+                      const isExpanded = Boolean(expandedSources[s.chunk_id]);
+                      return (
                       <div
                         key={s.chunk_id}
                         className="p-2 rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-[11px] space-y-1"
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-blue-600 dark:text-blue-400 truncate max-w-[170px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-blue-600 dark:text-blue-400 truncate">
                             [Source {s.source_index}] {s.title}
                           </span>
-                          <span className="text-[10px] text-gray-400 font-mono">
+                          <span className="text-[10px] text-gray-400 font-mono shrink-0" title="Cosine vector similarity (not factual confidence)">
                             {Math.round(s.similarity * 100)}% sim
                           </span>
                         </div>
-                        <p className="text-[10px] text-gray-500 dark:text-gray-400 line-clamp-2">
+                        <p className={`text-[10px] text-gray-500 dark:text-gray-400 ${isExpanded ? '' : 'line-clamp-2'}`}>
                           "{s.snippet}"
                         </p>
-                        <a
-                          href={s.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center space-x-1 text-[10px] text-blue-500 hover:underline"
-                        >
-                          <span className="truncate max-w-[190px]">{s.domain}</span>
-                          <ExternalLink size={9} />
-                        </a>
+                        <div className="flex items-center justify-between gap-2">
+                          <a
+                            href={s.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center space-x-1 text-[10px] text-blue-500 hover:underline truncate"
+                          >
+                            <span className="truncate max-w-[190px]">{s.domain}</span>
+                            <ExternalLink size={9} className="shrink-0" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedSources((prev) => ({ ...prev, [s.chunk_id]: !prev[s.chunk_id] }))}
+                            className="inline-flex items-center space-x-0.5 text-[10px] text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                          >
+                            {isExpanded ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+                            <span>{isExpanded ? 'Less' : 'Preview'}</span>
+                          </button>
+                        </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

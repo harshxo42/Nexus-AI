@@ -10,6 +10,28 @@ logger = logging.getLogger(__name__)
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
 
+# Canonical skill aliases -> normalized single token (prevents double-counting)
+SKILL_ALIASES: Dict[str, str] = {
+    "postgres": "postgresql",
+    "k8s": "kubernetes",
+    "tailwind": "tailwind css",
+    "retrieval augmented generation": "rag",
+    "generative ai": "genai",
+    "llms": "llm",
+    "large language model": "llm",
+    "large language models": "llm",
+    "golang": "go",
+    "restful api": "rest api",
+    "restful apis": "rest api",
+    "rest apis": "rest api",
+    "ai/ml": "machine learning",
+    "ml": "machine learning",
+    "artificial intelligence": "ai",
+    "natural language processing": "nlp",
+    "vector database": "vector db",
+    "vector databases": "vector db",
+}
+
 # Comprehensive technology skill taxonomy
 TECH_SKILLS_TAXONOMY = {
     "languages": {
@@ -19,11 +41,19 @@ TECH_SKILLS_TAXONOMY = {
     "frameworks": {
         "react", "next.js", "vue", "angular", "fastapi", "flask", "django", "express",
         "node.js", "nestjs", "spring boot", "tailwind css", "tailwind", "redux", "graphql",
-        "rest api", "langchain", "langgraph", "pytorch", "tensorflow", "scikit-learn"
+        "rest api", "restful api", "restful apis", "rest apis",
+        "langchain", "langgraph", "pytorch", "tensorflow", "scikit-learn", "pandas", "numpy"
+    },
+    "ai_ml": {
+        "ai", "ml", "ai/ml", "artificial intelligence", "machine learning", "deep learning",
+        "genai", "generative ai", "llm", "llms", "large language model", "large language models",
+        "nlp", "natural language processing", "computer vision", "transformers", "hugging face",
+        "openai", "gemini", "embeddings", "prompt engineering", "fine-tuning", "mlops"
     },
     "databases": {
         "postgresql", "postgres", "mysql", "mongodb", "redis", "elasticsearch", "sqlite",
-        "dynamodb", "cassandra", "pgvector", "neo4j", "snowflake", "bigquery"
+        "dynamodb", "cassandra", "pgvector", "vector db", "vector database", "vector databases",
+        "neo4j", "snowflake", "bigquery"
     },
     "devops_cloud": {
         "docker", "kubernetes", "k8s", "aws", "gcp", "azure", "terraform", "ci/cd",
@@ -198,13 +228,22 @@ class ResumeParser:
         }
 
     @classmethod
+    def normalize_skill(cls, skill: str) -> str:
+        s = (skill or "").strip().lower()
+        return SKILL_ALIASES.get(s, s)
+
+    @classmethod
+    def normalize_skills(cls, skills: List[str]) -> List[str]:
+        return sorted({cls.normalize_skill(s) for s in skills if s and s.strip()})
+
+    @classmethod
     def extract_skills(cls, text: str) -> List[str]:
         text_lower = text.lower()
         found = set()
         for skill in ALL_TECH_SKILLS:
             pattern = rf"(?<!\w){re.escape(skill)}(?!\w)"
             if re.search(pattern, text_lower):
-                found.add(skill)
+                found.add(cls.normalize_skill(skill))
         return sorted(list(found))
 
     @classmethod
@@ -226,8 +265,13 @@ class ResumeParser:
             except ValueError:
                 pass
 
-        # Parse year ranges like 2019 - 2023, 2021 - Present
-        ranges = re.findall(r"\b(20\d{2}|19\d{2})\s*[-–—to]+\s*(20\d{2}|present|current)\b", text, re.IGNORECASE)
+        # Parse year ranges outside Education section when possible
+        exp_text = text
+        edu_split = re.split(r"\b(?:education|academic background)\b", text, maxsplit=1, flags=re.IGNORECASE)
+        if len(edu_split) > 1 and re.search(r"\b(?:experience|employment|internship|work history)\b", edu_split[0], re.IGNORECASE):
+            exp_text = edu_split[0]
+
+        ranges = re.findall(r"\b(20\d{2}|19\d{2})\s*[-–—to]+\s*(20\d{2}|present|current)\b", exp_text, re.IGNORECASE)
         total_months = 0
         current_year = 2026
         for start_str, end_str in ranges:
@@ -238,7 +282,9 @@ class ResumeParser:
 
         if total_months > 0:
             return round(min(total_months / 12.0, 25.0), 1)
-        return 2.0  # Default reasonable baseline if not explicitly computable
+        if re.search(r"\b(b\.?tech|bachelor|student|undergraduate|fresher|fresh graduate|intern)\b", text, re.IGNORECASE):
+            return 0.5
+        return 1.0
 
     @classmethod
     def extract_bullet_points(cls, text: str) -> List[str]:

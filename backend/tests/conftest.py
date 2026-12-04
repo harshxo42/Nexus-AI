@@ -7,36 +7,51 @@ unreachable (e.g. inside a network-isolated sandbox) it logs a warning and
 continues so that tests that use their own in-memory SQLite fixture (e2e_db,
 etc.) are not blocked.
 """
+import os
 import asyncio
 import logging
+
+# Establish explicit test mode BEFORE importing backend.app.db.session so
+# create_async_engine selects NullPool at import time (PYTEST_CURRENT_TEST
+# is None during pytest collection).
+os.environ.setdefault("NEXUS_TESTING", "1")
+
 import pytest
-from backend.app.db.session import init_db
+from sqlalchemy.exc import InterfaceError
+from backend.app.db.session import init_db, engine
 
 logger = logging.getLogger(__name__)
+_SCHEMA_INITIALIZED = False
 
 
 @pytest.fixture(autouse=True)
 async def setup_test_database():
     """
-    Ensure the async database schema is created before each test.
+    Ensure the async database schema is initialized for tests and dispose
+    connections on the owning event loop.
 
-    If the database server is unreachable (network-isolated sandbox, CI without
-    Docker, etc.) the fixture logs a warning and yields without blocking the
-    test.  Tests that need a real database connection will fail on their own
-    DB operations, keeping the failure reason clear.
+    Network/unreachable errors (e.g. sandboxed CI without DB) log a warning,
+    whereas asyncpg InterfaceError / driver contamination fails clearly.
     """
+    global _SCHEMA_INITIALIZED
+    if _SCHEMA_INITIALIZED:
+        return
+
     try:
-        await asyncio.wait_for(init_db(), timeout=5.0)
-    except asyncio.TimeoutError:
+        await asyncio.wait_for(init_db(), timeout=8.0)
+        _SCHEMA_INITIALIZED = True
+    except InterfaceError:
+        raise
+    except (asyncio.TimeoutError, ConnectionRefusedError, OSError) as exc:
         logger.warning(
-            "[conftest] Database init timed out after 5 s — "
-            "database-dependent tests may fail individually."
-        )
-    except Exception as exc:
-        logger.warning(
-            "[conftest] Database init skipped (%s: %s) — "
+            "[conftest] Database unreachable (%s: %s) — "
             "database-dependent tests may fail individually.",
             type(exc).__name__,
             exc,
         )
+    finally:
+        try:
+            await engine.dispose()
+        except Exception:
+            pass
 

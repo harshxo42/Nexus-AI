@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     RAG_SIMILARITY_THRESHOLD: float = 0.50
     RAG_DEFAULT_TOP_K: int = 4
     GEMINI_API_KEY: Optional[str] = None
+    GEMINI_DIAGNOSTICS_ENABLED: bool = False
     TYPESAFE_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
     
@@ -76,7 +77,13 @@ class Settings(BaseSettings):
     @property
     def is_testing(self) -> bool:
         import os
-        return self.NEXUS_ENV.lower() == "testing" or bool(os.getenv("PYTEST_CURRENT_TEST"))
+        import sys
+        return (
+            self.NEXUS_ENV.lower() == "testing"
+            or os.getenv("NEXUS_TESTING") == "1"
+            or bool(os.getenv("PYTEST_CURRENT_TEST"))
+            or "pytest" in sys.modules
+        )
 
     @property
     def is_development(self) -> bool:

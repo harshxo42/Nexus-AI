@@ -9,6 +9,8 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     JSON,
+    Index,
+    text,
 )
 from sqlalchemy.orm import relationship
 from pgvector.sqlalchemy import Vector
@@ -187,6 +189,16 @@ class ResumeModel(Base):
 
 class JobApplicationModel(Base):
     __tablename__ = "nexus_job_applications"
+    __table_args__ = (
+        Index(
+            "uq_job_app_user_url",
+            "user_id",
+            "url",
+            unique=True,
+            postgresql_where=text("url IS NOT NULL AND is_duplicate IS FALSE"),
+            sqlite_where=text("url IS NOT NULL AND is_duplicate IS FALSE"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     user_id = Column(String(64), ForeignKey("nexus_users.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -201,6 +213,7 @@ class JobApplicationModel(Base):
     match_score = Column(Float, nullable=True)
     match_breakdown = Column(JSON, nullable=True)  # breakdown of skill, semantic, eligibility scores
     status = Column(String(64), default="saved", nullable=False)  # saved, applied, interviewing, offered, rejected
+    is_duplicate = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     notes = Column(Text, nullable=True)
     applied_date = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)

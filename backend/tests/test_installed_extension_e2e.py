@@ -8,6 +8,7 @@ Tests the actual built extension bundle (extension/dist) in a real persistent Ch
 4. Verifies Sidepanel UI rendering and Agent Tab controls
 5. Verifies end-to-end task execution with approval gate and verification
 """
+import json
 import time
 import tempfile
 from pathlib import Path
@@ -359,6 +360,172 @@ def test_installed_extension_decision_engine_selector_and_simulated_disclaimer()
             updated_text = sidepanel.inner_text("body")
             assert "Jev System One — Demo (Simulated)" in updated_text
             assert "Demo / Simulated mode active: responses are deterministic and not real TypeSafe Jev API calls." in updated_text
+
+            context.close()
+
+
+def _resolve_ext_id(context) -> str:
+    if not context.service_workers:
+        page = context.new_page()
+        page.goto(FIXTURE_URL)
+        time.sleep(1.5)
+    workers = context.service_workers
+    assert len(workers) >= 1, "Extension background service worker was not registered."
+    return workers[0].url.split("/")[2]
+
+
+def test_installed_extension_clipboard_selection_and_code_copy():
+    """
+    Verifies global text selection, mouse highlight, Copy Code indentation preservation,
+    KaTeX math rendering, and Ctrl+V paste inside the actual installed MV3 extension.
+    """
+    assert (DIST_PATH / "manifest.json").exists()
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+            ext_id = _resolve_ext_id(context)
+            page = context.new_page()
+
+            def handle_route(route):
+                url = route.request.url
+                if url.endswith("/health"):
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "online"}))
+                elif url.endswith("/api/v1/context/chat/stream"):
+                    md = "Formula $O(n)$:\n\n```python\ndef fn():\n    return 42\n```\n"
+                    sse = f"data: {json.dumps({'chunk': md, 'provider': 'gemini', 'is_mock': False})}\n\ndata: [DONE]\n\n"
+                    route.fulfill(status=200, content_type="text/event-stream", body=sse)
+                else:
+                    route.continue_()
+
+            page.route("**/*", handle_route)
+            page.goto(f"chrome-extension://{ext_id}/index.html")
+            page.wait_for_load_state("domcontentloaded")
+            page.evaluate("""() => {
+                localStorage.setItem('nexus_auth', JSON.stringify({
+                    user: { id: 'usr_1', email: 'u@example.com', name: 'Test User', provider: 'google' },
+                    accessToken: 'fake-jwt-token',
+                    refreshToken: 'fake-refresh-token'
+                }));
+            }""")
+            page.reload()
+            page.wait_for_selector("text=Nexus AI", timeout=8000)
+
+            # Spy on clipboard.writeText to verify exact multiline payload in chrome-extension:// origin
+            page.evaluate("""() => {
+                window.__copiedPayloads = [];
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    const orig = navigator.clipboard.writeText.bind(navigator.clipboard);
+                    navigator.clipboard.writeText = async (txt) => {
+                        window.__copiedPayloads.push(txt);
+                        return orig(txt).catch(() => {});
+                    };
+                }
+            }""")
+
+            root_sel = page.evaluate("() => getComputedStyle(document.querySelector('#root > div')).userSelect")
+            assert root_sel != "none"
+
+            chat_input = page.get_by_placeholder("Ask about this page or assign a task...")
+            chat_input.fill("Test code copy")
+            chat_input.press("Enter")
+            page.wait_for_selector("pre code.hljs", timeout=6000)
+
+            # Verify mouse drag selection inside rendered response
+            p_el = page.locator(".nexus-markdown p").first
+            box = p_el.bounding_box()
+            assert box is not None
+            page.mouse.move(box["x"] + 2, box["y"] + box["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(box["x"] + box["width"] - 2, box["y"] + box["height"] / 2)
+            page.mouse.up()
+            assert len(page.evaluate("() => window.getSelection().toString()").strip()) > 0
+
+            page.get_by_role("button", name="Copy code").click()
+            page.wait_for_selector("text=Copied", timeout=3000)
+            copied_payloads = page.evaluate("() => window.__copiedPayloads")
+            assert any("def fn():\n    return 42" in c for c in copied_payloads), f"Expected indented code in clipboard write, got: {copied_payloads!r}"
+            context.close()
+
+
+def test_installed_extension_resume_upload_delete_reupload_ui():
+    """
+    Verifies the full Resume UI lifecycle (Upload TXT -> Upload PDF -> Delete -> Re-upload same file)
+    inside the actual installed MV3 extension.
+    """
+    assert (DIST_PATH / "manifest.json").exists()
+    with tempfile.TemporaryDirectory() as user_data_dir:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=user_data_dir,
+                headless=False,
+                args=[
+                    f"--disable-extensions-except={DIST_PATH.resolve()}",
+                    f"--load-extension={DIST_PATH.resolve()}",
+                    "--no-sandbox",
+                ],
+            )
+            ext_id = _resolve_ext_id(context)
+            page = context.new_page()
+
+            stored_resumes = []
+
+            def handle_route(route):
+                url = route.request.url
+                method = route.request.method
+                if url.endswith("/health"):
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "online"}))
+                elif url.endswith("/api/v1/jobs/resumes") and method == "GET":
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(stored_resumes))
+                elif url.endswith("/api/v1/jobs/resumes/upload") and method == "POST":
+                    idx = len(stored_resumes) + 1
+                    item = {
+                        "id": f"res_ui_{idx}",
+                        "name": f"Uploaded Profile {idx}",
+                        "filename": f"resume_{idx}.txt",
+                        "category": "Full Stack",
+                        "skills": ["python", "fastapi"],
+                        "parsed_data": {"skills": ["python", "fastapi"]},
+                        "estimated_years_experience": 3,
+                    }
+                    stored_resumes.append(item)
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "success", "resume": item}))
+                elif "/api/v1/jobs/resumes/" in url and method == "DELETE":
+                    rid = url.rsplit("/", 1)[-1]
+                    stored_resumes[:] = [r for r in stored_resumes if r["id"] != rid]
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"status": "deleted", "resume_id": rid}))
+                elif url.endswith("/api/v1/jobs/applications"):
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps([]))
+                else:
+                    route.continue_()
+
+            page.route("**/*", handle_route)
+            page.goto(f"chrome-extension://{ext_id}/index.html")
+            page.wait_for_selector("text=Nexus AI", timeout=8000)
+
+            page.get_by_role("button", name="Jobs").click()
+            page.get_by_role("button", name="Resumes (0)").click()
+
+            file_input = page.locator("input[type='file']")
+            # 1. Upload TXT
+            file_input.set_input_files({"name": "alice.txt", "mimeType": "text/plain", "buffer": b"Alice Python FastAPI"})
+            page.wait_for_selector("text=Resumes (1)", timeout=5000)
+            # 2. Upload PDF
+            file_input.set_input_files({"name": "bob.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4 fake"})
+            page.wait_for_selector("text=Resumes (2)", timeout=5000)
+            # 3. Delete first resume
+            page.locator("button[title='Delete Resume']").first.click()
+            page.wait_for_selector("text=Resumes (1)", timeout=5000)
+            # 4. Re-upload exact same file (verifies file input reset)
+            file_input.set_input_files({"name": "alice.txt", "mimeType": "text/plain", "buffer": b"Alice Python FastAPI"})
+            page.wait_for_selector("text=Resumes (2)", timeout=5000)
 
             context.close()
 

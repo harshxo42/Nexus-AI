@@ -1,4 +1,5 @@
 import { NexusMessage, TabInfo } from '../types/messages';
+import { BACKEND_URL } from '../config';
 
 console.log('[Nexus AI] Background Service Worker initialized.');
 
@@ -22,7 +23,7 @@ chrome.runtime.onInstalled.addListener(async () => {
           theme: 'dark',
           autoExtractContext: true,
           securitySensitivity: 'high',
-          backendUrl: 'http://localhost:8000',
+          backendUrl: BACKEND_URL,
         },
         workspaces: [],
       });
@@ -152,13 +153,14 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
     return true;
   }
 
-  // Forward Page Context and Action requests to the active tab in a normal browser window
+  // Forward Page Context, Job Extraction, and Action requests to the active tab in a normal browser window
   if (
     message.type === 'GET_PAGE_CONTEXT' ||
     message.type === 'GET_SELECTED_TEXT' ||
     message.type === 'INDEX_PAGE_ELEMENTS' ||
     message.type === 'EXECUTE_BROWSER_ACTION' ||
-    message.type === 'HIGHLIGHT_ELEMENT'
+    message.type === 'HIGHLIGHT_ELEMENT' ||
+    message.type === 'EXTRACT_JOB_DETAILS'
   ) {
     chrome.tabs.query({ active: true, windowType: 'normal' }).then(async (tabs) => {
       const activeTab = tabs.find((t) => t.id && !isExcludedOrAuthUrl(t.url)) || tabs[0];

@@ -31,6 +31,19 @@ export const TabManagerTab: React.FC = () => {
 
   useEffect(() => {
     fetchTabs();
+    if (typeof chrome !== 'undefined' && chrome.tabs) {
+      const onRefresh = () => fetchTabs();
+      chrome.tabs.onCreated?.addListener(onRefresh);
+      chrome.tabs.onRemoved?.addListener(onRefresh);
+      chrome.tabs.onActivated?.addListener(onRefresh);
+      chrome.tabs.onUpdated?.addListener(onRefresh);
+      return () => {
+        chrome.tabs.onCreated?.removeListener(onRefresh);
+        chrome.tabs.onRemoved?.removeListener(onRefresh);
+        chrome.tabs.onActivated?.removeListener(onRefresh);
+        chrome.tabs.onUpdated?.removeListener(onRefresh);
+      };
+    }
   }, []);
 
   const handleSmartGroup = () => {
@@ -76,19 +89,19 @@ export const TabManagerTab: React.FC = () => {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] overflow-y-auto px-4 py-3 space-y-4">
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-4 select-text">
       {/* Smart Grouping Card */}
       <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-gray-900 dark:text-white flex items-center space-x-1.5">
             <Layers size={14} className="text-blue-500" />
-            <span>Tab Manager & Workspaces</span>
+            <span>Tab Manager & Domain Groups</span>
           </span>
           <span className="text-[10px] text-gray-400">{tabs.length} Tabs Open</span>
         </div>
 
         <p className="text-[11px] text-gray-600 dark:text-gray-400">
-          Clean up clutter instantly. Group open tabs into organized, color-coded domain workspaces.
+          Organize open browser tabs into color-coded Chrome tab groups by domain without closing or moving windows.
         </p>
 
         <button

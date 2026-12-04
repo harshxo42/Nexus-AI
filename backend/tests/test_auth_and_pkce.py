@@ -35,6 +35,12 @@ from backend.app.db.models import UserModel
 client = TestClient(app)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _manage_test_client():
+    with client:
+        yield
+
+
 def test_pkce_s256_challenge_computation_and_verification():
     """Verify RFC 7636 S256 challenge computation matches specification test vectors."""
     # Test vector from RFC 7636 Appendix B

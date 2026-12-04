@@ -1,57 +1,67 @@
+import json
 import logging
-from typing import Dict, Any, List, Optional
+import re
+from typing import Dict, Any, List, Optional, Tuple
 from backend.app.core.llm_provider import get_llm_provider
 
 logger = logging.getLogger(__name__)
 
 COVER_LETTER_TEMPLATE = """Dear Hiring Team at {company},
 
-I am writing to express my strong interest in the {role} position. With a solid foundation in {top_skills} and proven experience delivering production-grade systems, I am excited about the opportunity to contribute to {company}'s engineering objectives.
+I am writing to express my interest in the {role} position at {company}. With a background in {top_skills}, I am excited about the opportunity to contribute to your team.
 
-In my recent work, I focused on engineering resilient software architectures and reliable backend systems. Specifically, my experience includes:
+Relevant highlights from my background include:
 {project_highlights}
 
-I was particularly drawn to {company}'s focus on {role_focus}. My hands-on background in {matched_skills} enables me to contribute immediately to your product roadmap while maintaining the highest engineering standards.
+My experience with {matched_skills} aligns with the technical requirements for {role_focus}, and I welcome the opportunity to discuss how I can contribute to {company}.
 
-Thank you for your time and consideration. I welcome the opportunity to discuss how my technical skills and problem-solving approach align with your team's vision.
+Thank you for your time and consideration.
 
 Sincerely,
 {candidate_name}
 {contact_info}"""
 
-RECRUITER_EMAIL_TEMPLATE = """Subject: {candidate_name} — {role} Application / Inquiries ({company})
+RECRUITER_EMAIL_TEMPLATE = """Subject: {candidate_name} — {role} Application ({company})
 
 Hi {recruiter_name},
 
-I hope this note finds you well. I came across the {role} opening at {company} and wanted to reach out directly.
+I came across the {role} opening at {company} and wanted to reach out regarding my background in {top_skills}.
 
-With experience in {top_skills}, I have recently delivered:
+Relevant highlights from my resume include:
 - {key_achievement_1}
 - {key_achievement_2}
 
-Given your team's focus on scalable systems, I believe my background in {matched_skills} would be a strong fit for {company}.
-
-I would welcome a brief 10-minute chat to learn more about your hiring priorities. My resume is attached for your review.
+I would welcome a brief conversation to learn more about your team's priorities for the {role} role at {company}.
 
 Best regards,
 {candidate_name}
 {contact_info}"""
 
-HIRING_MANAGER_PITCH_TEMPLATE = """Subject: Value-Add for {company}'s Engineering Team — {role}
+HIRING_MANAGER_PITCH_TEMPLATE = """Subject: Interest in {role} at {company} — {candidate_name}
 
 Hello {manager_name},
 
-I noticed your team at {company} is scaling and hiring for the {role} position.
+I noticed your team at {company} is hiring for the {role} position.
 
-Having built systems leveraging {top_skills}, I specialize in tackling technical bottlenecks and delivering high-throughput, dependable software. Specifically:
+My technical work centers on {top_skills}, including:
 - {technical_proof_point}
-- Direct alignment with {company}'s requirements in {matched_skills}.
+- Direct alignment with {company}'s focus on {matched_skills}.
 
-I would love to learn more about the technical challenges your team is currently tackling and share how my background can help accelerate your goals.
+I would appreciate the chance to learn more about the challenges your team is working on and discuss how my background fits the {role} role.
 
 Best,
 {candidate_name}
 {links}"""
+
+_PLACEHOLDER_RE = re.compile(r"\[(?:Company|Role|Your Name|Target Company|Hiring Manager|Recruiter|Date|Insert [^\]]+)\]", re.IGNORECASE)
+_UNGROUNDED_CLAIM_PATTERNS = [
+    "high uptime",
+    "high deployment frequency",
+    "99.9%",
+    "99.99%",
+    "sla targets",
+    "my resume is attached",
+]
 
 
 class ApplicationMaterialGenerator:
@@ -63,6 +73,106 @@ class ApplicationMaterialGenerator:
     def __init__(self):
         self.llm = get_llm_provider()
 
+    @staticmethod
+    def _extract_grounding_inputs(
+        resume_data: Dict[str, Any],
+        jd_data: Dict[str, Any],
+    ) -> Tuple[str, str, str, List[str], List[str], str]:
+        candidate_name = (resume_data.get("candidate_name") or "").strip() or "Applicant"
+        company = (jd_data.get("company") or "").strip()
+        role = (jd_data.get("title") or "").strip()
+        if not company:
+            raise ValueError("Target company name is required to generate grounded materials.")
+        if not role:
+            raise ValueError("Target role title is required to generate grounded materials.")
+
+        skills = [str(s).strip() for s in resume_data.get("skills", []) if str(s).strip()]
+        req_skills = [str(s).strip() for s in jd_data.get("required_skills", []) if str(s).strip()]
+        bullets = [str(b).strip() for b in resume_data.get("bullet_points", []) if str(b).strip()]
+        projects = resume_data.get("projects", []) or []
+
+        # Build strictly factual highlights from bullets, then projects, then skills — never invent metrics
+        highlights: List[str] = list(bullets[:3])
+        if not highlights and projects:
+            for proj in projects[:2]:
+                p_title = (proj.get("title") or "Technical Project").strip()
+                p_desc = (proj.get("description") or "").strip()
+                if p_desc:
+                    highlights.append(f"{p_title}: {p_desc[:180]}")
+                else:
+                    highlights.append(f"Built {p_title} applying {', '.join(skills[:4]) or 'core software engineering skills'}.")
+        if not highlights:
+            skills_summary = ", ".join(skills[:5]) if skills else "software engineering fundamentals"
+            highlights.append(f"Applied {skills_summary} in technical projects and coursework.")
+
+        matched = [s for s in skills if s.lower() in {r.lower() for r in req_skills}]
+        matched_str = ", ".join(matched[:5]) if matched else (", ".join(skills[:4]) if skills else "software engineering")
+        return candidate_name, company, role, skills, highlights, matched_str
+
+    @staticmethod
+    def _validate_generated_text(
+        text: str,
+        company: str,
+        role: str,
+        candidate_name: str,
+        resume_data: Dict[str, Any],
+    ) -> List[str]:
+        """Verify generated output is grounded and free of unresolved placeholders or invented SLA claims."""
+        issues: List[str] = []
+        lower = (text or "").lower()
+        if not lower.strip():
+            return ["Generated content is empty."]
+        if company.lower() not in lower:
+            issues.append(f"Missing target company '{company}'.")
+        if role.lower() not in lower:
+            issues.append(f"Missing target role '{role}'.")
+        if candidate_name and candidate_name.lower() != "applicant" and candidate_name.lower() not in lower:
+            issues.append(f"Missing candidate name '{candidate_name}'.")
+        if _PLACEHOLDER_RE.search(text):
+            issues.append("Contains unresolved bracket placeholder.")
+        if company.lower() != "target company" and "target company" in lower:
+            issues.append("Contains ungrounded 'Target Company' placeholder.")
+
+        raw_resume_blob = json.dumps(resume_data).lower()
+        for phrase in _UNGROUNDED_CLAIM_PATTERNS:
+            if phrase in lower and phrase not in raw_resume_blob:
+                issues.append(f"Contains ungrounded claim '{phrase}'.")
+        return issues
+
+    def _call_llm_with_validation(
+        self,
+        prompt: str,
+        context: str,
+        company: str,
+        role: str,
+        candidate_name: str,
+        resume_data: Dict[str, Any],
+    ) -> Optional[Tuple[str, str]]:
+        """Invoke live LLM when configured, validate grounding, and allow 1 correction retry."""
+        if getattr(self.llm, "is_mock", True):
+            return None
+
+        last_issues: List[str] = []
+        for attempt in range(2):
+            effective_prompt = prompt
+            if attempt == 1 and last_issues:
+                effective_prompt = (
+                    f"{prompt}\n\n"
+                    f"CORRECTION REQUIRED: Your previous draft failed validation ({'; '.join(last_issues)}). "
+                    f"Explicitly mention '{candidate_name}', '{company}', and '{role}', remove any placeholders, and state ONLY facts present in the resume."
+                )
+            resp = self.llm.chat(effective_prompt, context)
+            if not resp.raw_error and resp.content and len(resp.content.strip()) > 60:
+                issues = self._validate_generated_text(resp.content, company, role, candidate_name, resume_data)
+                if not issues:
+                    return resp.content.strip(), resp.provider
+                last_issues = issues
+                logger.warning(f"[Nexus AI] Material validation failed on attempt {attempt + 1}: {issues}")
+            elif resp.raw_error:
+                logger.warning(f"[Nexus AI] Live LLM generation error: {resp.raw_error}")
+                break
+        return None
+
     def generate(
         self,
         material_type: str,
@@ -70,18 +180,13 @@ class ApplicationMaterialGenerator:
         jd_data: Dict[str, Any],
         custom_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """
-        Generate grounded material based on material_type:
-        'cover_letter', 'cold_email', 'hiring_manager_pitch', 'qa_answers', 'interview_prep'
-        """
-        material_type = material_type.lower()
         if material_type == "cover_letter":
             return self.generate_cover_letter(resume_data, jd_data)
-        elif material_type in {"cold_email", "recruiter_outreach"}:
+        elif material_type == "cold_email":
             return self.generate_recruiter_outreach(resume_data, jd_data)
         elif material_type == "hiring_manager_pitch":
             return self.generate_hiring_manager_pitch(resume_data, jd_data)
-        elif material_type in {"qa_answers", "application_qa"}:
+        elif material_type == "qa_answers":
             return self.generate_qa_answers(resume_data, jd_data)
         elif material_type == "interview_prep":
             return self.generate_interview_prep(resume_data, jd_data)
@@ -89,87 +194,47 @@ class ApplicationMaterialGenerator:
             return self.generate_custom(material_type, resume_data, jd_data, custom_prompt)
 
     def generate_cover_letter(self, resume_data: Dict[str, Any], jd_data: Dict[str, Any]) -> Dict[str, Any]:
-        candidate_name = resume_data.get("candidate_name") or "Applicant"
-        company = jd_data.get("company") or "Target Company"
-        role = jd_data.get("title") or "Software Engineer"
-        skills = resume_data.get("skills", [])
-        top_skills = ", ".join(skills[:4]) if skills else "modern full-stack technologies"
-        matched_skills = ", ".join(skills[:3]) if skills else "cloud software engineering"
+        candidate_name, company, role, skills, highlights, matched_str = self._extract_grounding_inputs(
+            resume_data, jd_data
+        )
+        top_skills = ", ".join(skills[:5]) if skills else "software engineering fundamentals"
+        formatted_highlights = "\n".join(f"- {h}" for h in highlights[:3])
+        contact_info = resume_data.get("email") or "Contact details on resume"
 
-        bullets = resume_data.get("bullet_points", [])
-        if bullets:
-            highlights = "\n".join([f"- {b}" for b in bullets[:2]])
-        else:
-            highlights = f"- Architected production services with high uptime and resilient data models using {top_skills}."
+        prompt = (
+            f"Write a concise, strictly grounded cover letter for {candidate_name} applying to the '{role}' "
+            f"position at '{company}'. Mention '{company}' and '{role}' explicitly. "
+            "Use ONLY skills, education, projects, and bullet points present in the resume context. "
+            "Do NOT invent employment history, production metrics, uptime/SLA percentages, or bracketed placeholders.\n\n"
+            f"Top matching skills: {matched_str}"
+        )
+        context = f"CANDIDATE RESUME:\n{json.dumps(resume_data, default=str)}\n\nJOB DESCRIPTION:\n{json.dumps(jd_data, default=str)}"
 
-        contact_parts = []
-        if resume_data.get("email"):
-            contact_parts.append(resume_data["email"])
-        if resume_data.get("phone"):
-            contact_parts.append(resume_data["phone"])
-        contact_info = " | ".join(contact_parts)
+        llm_res = self._call_llm_with_validation(prompt, context, company, role, candidate_name, resume_data)
+        if llm_res:
+            content, provider = llm_res
+            return {
+                "material_type": "cover_letter",
+                "content": content,
+                "provider": provider,
+                "is_mock": False,
+                "fallback_used": False,
+            }
 
-        # Grounded prompt for real LLM if active
-        if not getattr(self.llm, "is_mock", True):
-            prompt = (
-                f"Draft a complete, grounded, professional cover letter for {candidate_name} applying to {company} for the {role} position.\n"
-                f"MANDATORY REQUIREMENTS:\n"
-                f"1. Specifically reference the target company '{company}' and target role '{role}'.\n"
-                f"2. Conclude the letter with the candidate's exact full name:\n"
-                f"Sincerely,\n{candidate_name}\n"
-                f"3. Do NOT use placeholders like [Your Name] or [Candidate Name].\n"
-                f"4. Highlight skills: {top_skills}.\n"
-                f"5. Strictly highlight technologies and achievements from the candidate resume context. Do not invent details."
-            )
-            context = f"RESUME CONTEXT:\n{resume_data}\n\nJOB POSTING CONTEXT:\n{jd_data}"
+        is_live = not getattr(self.llm, "is_mock", True)
+        req_skills = jd_data.get("required_skills", [])
+        role_focus = ", ".join(req_skills[:3]) if req_skills else role
 
-            for attempt in range(2):
-                llm_resp = self.llm.chat(prompt, context)
-                content = (llm_resp.content or "").strip()
-                has_company = company.lower() in content.lower()
-                has_candidate = candidate_name.lower() in content.lower()
-
-                # Complete live AI response
-                if not llm_resp.raw_error and len(content) > 100 and has_company and has_candidate:
-                    return {
-                        "material_type": "cover_letter",
-                        "content": content,
-                        "provider": llm_resp.provider,
-                        "is_mock": False,
-                    }
-
-                # If content is substantial and contains company but missed exact candidate sign-off
-                if not llm_resp.raw_error and len(content) > 100 and has_company and not has_candidate:
-                    if attempt == 0:
-                        prompt += (
-                            f"\nCRITICAL: The previous draft omitted candidate name '{candidate_name}'. "
-                            f"You MUST include 'Sincerely,\n{candidate_name}' at the end."
-                        )
-                        continue
-                    else:
-                        # Append the required formal sign-off to ensure completeness
-                        content += f"\n\nSincerely,\n{candidate_name}\n{contact_info}"
-                        return {
-                            "material_type": "cover_letter",
-                            "content": content,
-                            "provider": llm_resp.provider,
-                            "is_mock": False,
-                        }
-
-            logger.warning("[Nexus AI] Live AI cover letter generation incomplete; using grounded template fallback.")
-
-        # Deterministic grounded template (used when mock provider or when live LLM fails)
         letter = COVER_LETTER_TEMPLATE.format(
             company=company,
             role=role,
-            candidate_name=candidate_name,
             top_skills=top_skills,
-            project_highlights=highlights,
-            role_focus=f"{role} infrastructure and scalable application development",
-            matched_skills=matched_skills,
+            project_highlights=formatted_highlights,
+            role_focus=role_focus,
+            matched_skills=matched_str,
+            candidate_name=candidate_name,
             contact_info=contact_info,
         )
-        is_live = not getattr(self.llm, "is_mock", True)
         return {
             "material_type": "cover_letter",
             "content": letter,
@@ -179,18 +244,32 @@ class ApplicationMaterialGenerator:
         }
 
     def generate_recruiter_outreach(self, resume_data: Dict[str, Any], jd_data: Dict[str, Any]) -> Dict[str, Any]:
-        candidate_name = resume_data.get("candidate_name") or "Applicant"
-        company = jd_data.get("company") or "Target Company"
-        role = jd_data.get("title") or "Software Engineer"
-        skills = resume_data.get("skills", [])
-        top_skills = ", ".join(skills[:3]) if skills else "distributed software architectures"
+        candidate_name, company, role, skills, highlights, matched_str = self._extract_grounding_inputs(
+            resume_data, jd_data
+        )
+        top_skills = ", ".join(skills[:4]) if skills else "software engineering"
+        ach1 = highlights[0]
+        ach2 = highlights[1] if len(highlights) > 1 else f"Hands-on technical work with {matched_str}."
+        contact_info = resume_data.get("email") or "Contact details available on request"
 
-        bullets = resume_data.get("bullet_points", [])
-        ach1 = bullets[0] if bullets else f"Engineered reliable production systems using {top_skills}."
-        ach2 = bullets[1] if len(bullets) > 1 else "Implemented test automation and CI/CD pipelines ensuring high deployment frequency."
+        prompt = (
+            f"Write a short recruiter outreach email from {candidate_name} for '{role}' at '{company}'. "
+            "Mention both company and role explicitly. Ground every achievement strictly in the resume; "
+            "never invent uptime, deployment frequency, or attachment claims."
+        )
+        context = f"CANDIDATE RESUME:\n{json.dumps(resume_data, default=str)}\n\nJOB DESCRIPTION:\n{json.dumps(jd_data, default=str)}"
+        llm_res = self._call_llm_with_validation(prompt, context, company, role, candidate_name, resume_data)
+        if llm_res:
+            content, provider = llm_res
+            return {
+                "material_type": "cold_email",
+                "content": content,
+                "provider": provider,
+                "is_mock": False,
+                "fallback_used": False,
+            }
 
-        contact_info = resume_data.get("email") or "LinkedIn profile attached"
-
+        is_live = not getattr(self.llm, "is_mock", True)
         email_text = RECRUITER_EMAIL_TEMPLATE.format(
             company=company,
             role=role,
@@ -199,27 +278,42 @@ class ApplicationMaterialGenerator:
             top_skills=top_skills,
             key_achievement_1=ach1,
             key_achievement_2=ach2,
-            matched_skills=top_skills,
+            matched_skills=matched_str,
             contact_info=contact_info,
         )
         return {
             "material_type": "cold_email",
             "content": email_text,
-            "provider": getattr(self.llm, "provider_name", "mock"),
-            "is_mock": getattr(self.llm, "is_mock", True),
+            "provider": getattr(self.llm, "provider_name", "mock") if not is_live else f"{getattr(self.llm, 'provider_name', 'gemini')}-fallback-deterministic",
+            "is_mock": True,
+            "fallback_used": is_live,
         }
 
     def generate_hiring_manager_pitch(self, resume_data: Dict[str, Any], jd_data: Dict[str, Any]) -> Dict[str, Any]:
-        candidate_name = resume_data.get("candidate_name") or "Applicant"
-        company = jd_data.get("company") or "Target Company"
-        role = jd_data.get("title") or "Software Engineer"
-        skills = resume_data.get("skills", [])
-        top_skills = ", ".join(skills[:3]) if skills else "modern distributed cloud architectures"
+        candidate_name, company, role, skills, highlights, matched_str = self._extract_grounding_inputs(
+            resume_data, jd_data
+        )
+        top_skills = ", ".join(skills[:4]) if skills else "software engineering"
+        proof = highlights[0]
+        links = " | ".join(resume_data.get("links", [])) or "Portfolio / GitHub available upon request"
 
-        bullets = resume_data.get("bullet_points", [])
-        proof = bullets[0] if bullets else f"Delivered core engineering capabilities using {top_skills}."
-        links = " | ".join(resume_data.get("links", [])) or "Portfolio / GitHub upon request"
+        prompt = (
+            f"Write a concise hiring manager pitch from {candidate_name} for '{role}' at '{company}'. "
+            "Mention both company and role explicitly. Ground all technical claims in the resume only."
+        )
+        context = f"CANDIDATE RESUME:\n{json.dumps(resume_data, default=str)}\n\nJOB DESCRIPTION:\n{json.dumps(jd_data, default=str)}"
+        llm_res = self._call_llm_with_validation(prompt, context, company, role, candidate_name, resume_data)
+        if llm_res:
+            content, provider = llm_res
+            return {
+                "material_type": "hiring_manager_pitch",
+                "content": content,
+                "provider": provider,
+                "is_mock": False,
+                "fallback_used": False,
+            }
 
+        is_live = not getattr(self.llm, "is_mock", True)
         pitch = HIRING_MANAGER_PITCH_TEMPLATE.format(
             company=company,
             role=role,
@@ -227,103 +321,105 @@ class ApplicationMaterialGenerator:
             candidate_name=candidate_name,
             top_skills=top_skills,
             technical_proof_point=proof,
-            matched_skills=top_skills,
+            matched_skills=matched_str,
             links=links,
         )
         return {
             "material_type": "hiring_manager_pitch",
             "content": pitch,
-            "provider": getattr(self.llm, "provider_name", "mock"),
-            "is_mock": getattr(self.llm, "is_mock", True),
+            "provider": getattr(self.llm, "provider_name", "mock") if not is_live else f"{getattr(self.llm, 'provider_name', 'gemini')}-fallback-deterministic",
+            "is_mock": True,
+            "fallback_used": is_live,
         }
 
     def generate_qa_answers(self, resume_data: Dict[str, Any], jd_data: Dict[str, Any]) -> Dict[str, Any]:
-        candidate_name = resume_data.get("candidate_name") or "Applicant"
-        company = jd_data.get("company") or "Target Company"
-        role = jd_data.get("title") or "Software Engineer"
-        skills = resume_data.get("skills", [])
+        candidate_name, company, role, skills, highlights, matched_str = self._extract_grounding_inputs(
+            resume_data, jd_data
+        )
         top_skills = ", ".join(skills[:4]) if skills else "core software engineering fundamentals"
-        bullets = resume_data.get("bullet_points", [])
-        example_bullet = bullets[0] if bullets else "Led design and implementation of key features."
+        example_bullet = highlights[0]
+        primary_skill = skills[0] if skills else "software engineering"
 
         qa_items = [
             {
                 "question": f"Why are you interested in joining {company} for the {role} position?",
                 "answer": (
-                    f"I am excited about {company}'s technical trajectory and culture of engineering excellence. "
-                    f"My background in {top_skills} directly aligns with the requirements of this {role} position, "
-                    f"allowing me to contribute quickly to your product milestones while continuously learning from the team."
+                    f"I am interested in the {role} position at {company} because my background in {matched_str} "
+                    f"aligns directly with the technical requirements described for the team."
                 ),
             },
             {
-                "question": "Describe a challenging technical project you delivered recently.",
+                "question": "Describe a technical project or problem you worked on recently.",
                 "answer": (
-                    f"In my recent project work, I tackled complexity around system reliability and developer workflow: {example_bullet} "
-                    f"I focused on measurable quality, thorough testing, and strict data validation to ensure seamless execution."
+                    f"In my recent work, I focused on the following deliverable: {example_bullet} "
+                    f"Using {top_skills}, I emphasized clear structure, testing, and reliable execution."
                 ),
             },
             {
-                "question": f"What is your hands-on experience with {skills[0] if skills else 'our core tech stack'}?",
+                "question": f"How have you applied {primary_skill} in your work?",
                 "answer": (
-                    f"I have extensive hands-on experience utilizing {skills[0] if skills else 'this tech stack'} in real-world environments. "
-                    f"I have used it to build performant, maintainable services, integrate complex data stores, and adhere to clean architecture principles."
+                    f"I have applied {primary_skill} alongside {top_skills} across my documented projects and coursework, "
+                    f"building maintainable components grounded in the requirements of {role} roles."
                 ),
             },
         ]
+        is_live = not getattr(self.llm, "is_mock", True)
         return {
             "material_type": "qa_answers",
             "content": qa_items,
-            "provider": getattr(self.llm, "provider_name", "mock"),
-            "is_mock": getattr(self.llm, "is_mock", True),
+            "provider": getattr(self.llm, "provider_name", "mock") if not is_live else f"{getattr(self.llm, 'provider_name', 'gemini')}-fallback-deterministic",
+            "is_mock": True,
+            "fallback_used": is_live,
         }
 
     def generate_interview_prep(self, resume_data: Dict[str, Any], jd_data: Dict[str, Any]) -> Dict[str, Any]:
-        company = jd_data.get("company") or "Target Company"
-        role = jd_data.get("title") or "Software Engineer"
-        skills = resume_data.get("skills", [])
+        _, company, role, skills, highlights, matched_str = self._extract_grounding_inputs(
+            resume_data, jd_data
+        )
         primary_skill = skills[0] if skills else "System Design"
         secondary_skill = skills[1] if len(skills) > 1 else "API Engineering"
 
         prep_questions = [
             {
                 "category": "Technical Deep Dive",
-                "question": f"How do you design scalable applications with {primary_skill} considering concurrency and data consistency?",
+                "question": f"How have you used {primary_skill} in your projects, and what trade-offs did you evaluate?",
                 "talking_points": [
-                    f"Reference past experience using {primary_skill} from your resume.",
-                    "Discuss database transactions, indexing strategies, and caching layers (e.g., Redis).",
-                    "Explain horizontal scaling and stateless API service boundaries.",
+                    f"Walk through your documented work involving {primary_skill}: {highlights[0][:120]}",
+                    f"Connect your implementation choices to {company}'s {role} requirements ({matched_str}).",
                 ],
             },
             {
-                "category": "Architecture & Reliability",
-                "question": f"Walk me through how you would architect a resilient workflow integrating {secondary_skill}.",
+                "category": "Architecture & Implementation",
+                "question": f"Walk through how you structure workflows or services using {secondary_skill}.",
                 "talking_points": [
-                    "Highlight error handling, idempotency, and automated retries with backoff.",
-                    "Discuss observability: structured logging, metrics, and distributed tracing.",
+                    "Explain error handling, validation, and testing boundaries from your projects.",
+                    "Discuss how you debug and verify correctness under edge cases.",
                 ],
             },
             {
-                "category": "Behavioral / Leadership",
-                "question": "Tell me about a time you had to balance feature delivery with technical debt.",
+                "category": "Behavioral / Ownership",
+                "question": "Tell me about a time you resolved a difficult technical blocker.",
                 "talking_points": [
-                    "Use the STAR method (Situation, Task, Action, Result).",
-                    "Explain how you negotiated tech-debt prioritization with stakeholders based on risk and maintenance costs.",
+                    "Use the STAR method (Situation, Task, Action, Result) grounded in your actual project experience.",
+                    "Explain how you diagnosed the root cause and verified the fix.",
                 ],
             },
             {
-                "category": "Company Alignment",
-                "question": f"What makes you a great fit for {company}'s engineering culture?",
+                "category": "Role Alignment",
+                "question": f"Why is the {role} role at {company} a good match for your background?",
                 "talking_points": [
-                    f"Mention your track record of ownership and problem-solving.",
-                    f"Connect your motivation directly with {company}'s mission and the {role} impact.",
+                    f"Highlight your strongest matched skills: {matched_str}.",
+                    f"Reference specific responsibilities from {company}'s {role} posting.",
                 ],
             },
         ]
+        is_live = not getattr(self.llm, "is_mock", True)
         return {
             "material_type": "interview_prep",
             "content": prep_questions,
-            "provider": getattr(self.llm, "provider_name", "mock"),
-            "is_mock": getattr(self.llm, "is_mock", True),
+            "provider": getattr(self.llm, "provider_name", "mock") if not is_live else f"{getattr(self.llm, 'provider_name', 'gemini')}-fallback-deterministic",
+            "is_mock": True,
+            "fallback_used": is_live,
         }
 
     def generate_custom(
@@ -333,7 +429,10 @@ class ApplicationMaterialGenerator:
         jd_data: Dict[str, Any],
         custom_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
-        prompt = custom_prompt or f"Generate {material_type} grounded in candidate resume and job description."
+        _, company, role, _, _, _ = self._extract_grounding_inputs(resume_data, jd_data)
+        prompt = custom_prompt or (
+            f"Generate {material_type} for '{role}' at '{company}' grounded strictly in the candidate resume and job description."
+        )
         context = f"RESUME:\n{resume_data}\n\nJOB:\n{jd_data}"
         resp = self.llm.chat(prompt, context)
         return {

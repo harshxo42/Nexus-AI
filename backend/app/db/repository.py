@@ -1,5 +1,6 @@
 from typing import List, Dict, Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select, update, delete, func
 from backend.app.db.models import (
     DocumentModel,
@@ -503,6 +504,38 @@ async def create_job_application(
     status: str = "saved",
     notes: Optional[str] = None,
 ) -> JobApplicationModel:
+    # Prevent duplicate tracked entries for the same user + canonical job URL
+    if url:
+        existing_stmt = (
+            select(JobApplicationModel)
+            .where(
+                JobApplicationModel.user_id == user_id,
+                JobApplicationModel.url == url,
+                JobApplicationModel.is_duplicate.is_(False),
+            )
+            .order_by(JobApplicationModel.id.desc())
+            .limit(1)
+        )
+        existing_res = await db.execute(existing_stmt)
+        existing = existing_res.scalars().first()
+        if existing:
+            existing.company = company
+            existing.role = role
+            if location:
+                existing.location = location
+            if workplace_type:
+                existing.workplace_type = workplace_type
+            if job_description:
+                existing.job_description = job_description
+            if resume_id:
+                existing.resume_id = resume_id
+            if match_score is not None:
+                existing.match_score = match_score
+            if match_breakdown is not None:
+                existing.match_breakdown = match_breakdown
+            await db.flush()
+            return existing
+
     app = JobApplicationModel(
         user_id=user_id,
         company=company,
@@ -518,9 +551,28 @@ async def create_job_application(
         status=status,
         notes=notes,
     )
-    db.add(app)
-    await db.flush()
-    return app
+    try:
+        async with db.begin_nested():
+            db.add(app)
+            await db.flush()
+        return app
+    except IntegrityError:
+        if url:
+            retry_stmt = (
+                select(JobApplicationModel)
+                .where(
+                    JobApplicationModel.user_id == user_id,
+                    JobApplicationModel.url == url,
+                    JobApplicationModel.is_duplicate.is_(False),
+                )
+                .order_by(JobApplicationModel.id.desc())
+                .limit(1)
+            )
+            retry_res = await db.execute(retry_stmt)
+            existing = retry_res.scalars().first()
+            if existing:
+                return existing
+        raise
 
 
 async def list_job_applications(

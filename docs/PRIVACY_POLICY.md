@@ -23,8 +23,8 @@ Nexus AI ("Nexus AI", "we", "our") is committed to protecting your privacy and e
 
 ### B. Information Processed by the Backend Service
 - **User Profile**: Basic account details (name, email, profile picture) provided via OAuth 2.0 (Google or local identity provider).
-- **Resumes & Application Data**: Resume documents uploaded by you for Job Copilot ATS scoring and keyword extraction. Text is parsed into vector embeddings stored in your private PostgreSQL pgvector database.
-- **Webpage Context**: Page titles, visible text, and interactive element metadata extracted exclusively when you interact with the Nexus AI side panel on an active tab.
+- **Resumes & Application Data**: Resume documents uploaded by you for Job Copilot ATS scoring and keyword extraction. SSNs and 16-digit payment-card patterns are masked prior to storage, while contact details (name, email, phone) are preserved so you can generate tailored application materials. Text is parsed into vector embeddings stored in your private PostgreSQL pgvector database.
+- **Webpage Context**: Page titles, visible text, and interactive element metadata extracted exclusively when you interact with the Nexus AI side panel on an active tab. Regex-based PII redaction (email, phone, SSN, card, API key patterns) runs before transmitting webpage text to external LLM providers.
 
 ---
 

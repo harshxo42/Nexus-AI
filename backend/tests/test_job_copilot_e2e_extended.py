@@ -232,7 +232,19 @@ def test_job_copilot_complete_functional_workflow():
     from backend.app.jobs.matcher import HybridJobMatcher, JobDescriptionExtractor
     from backend.app.jobs.generator import ApplicationMaterialGenerator
 
-    client = TestClient(app)
+    with TestClient(app) as client:
+        return _run_job_copilot_workflow(client)
+
+
+def _run_job_copilot_workflow(client):
+    from backend.app.core.auth import (
+        create_access_token,
+        generate_pkce_challenge,
+        verify_pkce,
+    )
+    from backend.app.jobs.parser import ResumeParser
+    from backend.app.jobs.matcher import HybridJobMatcher, JobDescriptionExtractor
+    from backend.app.jobs.generator import ApplicationMaterialGenerator
 
     # ── 1. Authenticate with Alice (PKCE flow) ────────────────────────────────
     verifier = "test-pkce-verifier-string-length-at-least-43-characters-long-12345"

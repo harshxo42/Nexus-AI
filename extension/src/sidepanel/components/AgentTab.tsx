@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Play, RotateCcw, Eye, ShieldCheck, CheckCircle2, Clock, AlertCircle, StopCircle, Cpu } from 'lucide-react';
+import { Play, RotateCcw, Eye, ShieldCheck, CheckCircle2, Clock, AlertCircle, StopCircle, Cpu, Copy, Check } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
 import { BrowserActionIntent } from '../../types/messages';
 import { API_BASE } from '../../config';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface EngineOption {
   id: 'gemini' | 'jev-mock' | 'jev';
@@ -51,6 +52,19 @@ export const AgentTab: React.FC<AgentTabProps> = ({
   const [engineStatus, setEngineStatus] = useState<EngineStatusResponse | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [isSwitchingEngine, setIsSwitchingEngine] = useState(false);
+  const [copiedTrace, setCopiedTrace] = useState(false);
+
+  const handleCopyExecutionLog = async () => {
+    const logLines = [
+      `Objective: ${agentGoal || 'N/A'}`,
+      ...executionSteps.map((s) => `[Step ${s.stepNumber}] (${s.phase} - ${s.status}) ${s.description}`),
+    ].join('\n');
+    const res = await copyTextToClipboard(logLines);
+    if (res.ok) {
+      setCopiedTrace(true);
+      setTimeout(() => setCopiedTrace(false), 2000);
+    }
+  };
 
   const fetchEngineStatus = async () => {
     try {
@@ -249,17 +263,28 @@ export const AgentTab: React.FC<AgentTabProps> = ({
       {/* Execution Trace Stepper */}
       {executionSteps.length > 0 && (
         <div className="bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl p-3 shadow-xs space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-gray-900 dark:text-white flex items-center space-x-1.5">
               <span>Execution Trace</span>
               <span className="text-[10px] text-gray-400 font-normal">({executionSteps.length} steps)</span>
             </h3>
-            {isAgentRunning && (
-              <span className="flex items-center space-x-1 text-[10px] text-blue-500 font-medium">
-                <Clock size={11} className="animate-spin" />
-                <span>Executing...</span>
-              </span>
-            )}
+            <div className="flex items-center space-x-2">
+              {isAgentRunning && (
+                <span className="flex items-center space-x-1 text-[10px] text-blue-500 font-medium">
+                  <Clock size={11} className="animate-spin" />
+                  <span>Executing...</span>
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleCopyExecutionLog}
+                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded border border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 text-[10px] text-gray-600 dark:text-gray-300"
+                title="Copy plan and execution log"
+              >
+                {copiedTrace ? <Check size={10} className="text-emerald-500" /> : <Copy size={10} />}
+                <span>{copiedTrace ? 'Copied' : 'Copy Log'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-2 max-h-72 overflow-y-auto">

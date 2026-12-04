@@ -1,6 +1,6 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-161%20passed%20%7C%201%20skipped-brightgreen)
+![Tests](https://img.shields.io/badge/tests-246%20passed%20%7C%201%20skipped-brightgreen)
 ![PostgreSQL](https://img.shields.io/badge/PostgresSaver-Subprocess%20Restart%20Verified-blue)
 ![OAuth](https://img.shields.io/badge/OAuth%202.0-Google%20%2B%20PKCE%20S256-blueviolet)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
@@ -86,7 +86,7 @@ npm run build
 
 ```bash
 python -m pytest backend/tests -v
-# 133 passed, 15 skipped — Pre-10B verification verified
+# 246 passed, 1 skipped (only optional Jev TYPESAFE_API_KEY test skipped) — local Python 3.14.6 verified
 ```
 
 ## Project Structure

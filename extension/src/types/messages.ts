@@ -52,6 +52,25 @@ export interface PageContext extends PageMetadata {
   interactiveElementsCount: number;
 }
 
+export interface JobContext {
+  title: string;
+  company: string;
+  location?: string;
+  employmentType?: string;
+  workplaceType?: string;
+  url: string;
+  jobId?: string;
+  text: string;
+  responsibilities?: string[];
+  requiredQualifications?: string[];
+  preferredQualifications?: string[];
+  source: 'json-ld' | 'linkedin-dom' | 'ats-dom' | 'generic-page' | 'manual';
+  confidence: 'high' | 'medium' | 'low';
+  missingFields: string[];
+  extractedAt: number;
+  isComplete: boolean;
+}
+
 export interface BrowserActionIntent {
   actionId: string;
   actionType: ActionType;
@@ -110,4 +129,4 @@ export type NexusMessage =
   | { type: 'SMART_GROUP_TABS'; requestId: string; payload: { groupBy: 'domain' | 'topic' } }
   | { type: 'SMART_GROUP_TABS_RESULT'; requestId: string; payload: { success: boolean; groupsCreated: number } }
   | { type: 'EXTRACT_JOB_DETAILS'; requestId: string }
-  | { type: 'EXTRACT_JOB_DETAILS_RESULT'; requestId: string; payload: { title: string; company: string; location?: string; text: string; url: string } };
+  | { type: 'EXTRACT_JOB_DETAILS_RESULT'; requestId: string; payload: JobContext };

@@ -3,6 +3,7 @@ import logging
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
+from sqlalchemy.pool import NullPool
 from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -34,15 +35,25 @@ def get_database_url() -> str:
 
 DATABASE_URL = get_database_url()
 
-# SQLite requires specific connect_args for multithreading / async
-connect_args = {"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
+# SQLite requires check_same_thread=False; asyncpg gets bounded connect timeout (10s)
+connect_args = {"check_same_thread": False} if "sqlite" in DATABASE_URL else {"timeout": 10}
 
-engine = create_async_engine(
-    DATABASE_URL,
-    echo=False,
-    future=True,
-    connect_args=connect_args,
-)
+# Under pytest, asyncpg connections must NOT be pooled across different function-scoped
+# event loops and AnyIO TestClient worker threads (prevents asyncpg InterfaceError:
+# "cannot perform operation: another operation is in progress").
+engine_kwargs = {
+    "echo": False,
+    "future": True,
+    "connect_args": connect_args,
+}
+if "sqlite" not in DATABASE_URL:
+    if os.getenv("PYTEST_CURRENT_TEST") or settings.is_testing:
+        engine_kwargs["poolclass"] = NullPool
+    else:
+        engine_kwargs["pool_pre_ping"] = True
+        engine_kwargs["pool_recycle"] = 300
+
+engine = create_async_engine(DATABASE_URL, **engine_kwargs)
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
@@ -72,7 +83,13 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             yield session
             await session.commit()
         except Exception:
-            await session.rollback()
+            try:
+                await session.rollback()
+            except Exception:
+                pass
             raise
         finally:
-            await session.close()
+            try:
+                await session.close()
+            except Exception:
+                pass

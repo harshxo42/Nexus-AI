@@ -20,7 +20,6 @@ export const App: React.FC = () => {
     pageContext,
     setPageContext,
     setIsLoadingContext,
-    interactiveElements,
     setInteractiveElements,
     pendingApprovalAction,
     setPendingApprovalAction,
@@ -103,8 +102,8 @@ export const App: React.FC = () => {
         setIsLoadingContext(false);
         setPageContext({
           title: 'Nexus AI - Autonomous Browser Copilot',
-          url: 'http://localhost:5173',
-          domain: 'localhost',
+          url: window.location.href,
+          domain: window.location.hostname || 'nexus-preview',
           timestamp: Date.now(),
           wordCount: 820,
           hasSelection: true,
@@ -160,14 +159,20 @@ export const App: React.FC = () => {
     const handleRestoreContext = () => fetchPageContext();
     window.addEventListener('nexus:restore-context', handleRestoreContext);
 
-    // Listen for tab switch notifications from background service worker
+    // Listen for tab switch and SPA URL change notifications
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       const listener = (msg: any) => {
-        if (msg.type === 'ACTIVE_TAB_CHANGED' || msg.type === 'ACTIVE_TAB_UPDATED') {
+        if (
+          msg.type === 'ACTIVE_TAB_CHANGED' ||
+          msg.type === 'ACTIVE_TAB_UPDATED' ||
+          msg.type === 'SPA_URL_CHANGED'
+        ) {
           if (activeRequestAbortRef.current) {
             activeRequestAbortRef.current.abort();
             activeRequestAbortRef.current = null;
           }
+          // Invalidate stale Action Space observations when tab/URL/SPA changes
+          setInteractiveElements([]);
           fetchPageContext();
         }
       };
@@ -374,9 +379,43 @@ export const App: React.FC = () => {
   };
 
   const [currentSessionId, setCurrentSessionId] = React.useState<string | null>(null);
+  const agentCancelledRef = useRef<boolean>(false);
+  const approvalInFlightRef = useRef<boolean>(false);
+  const activeWorkflowRef = useRef<{ sessionId: string; goal: string; iteration: number; stepOffset: number; isManual: boolean } | null>(null);
+  const MAX_AGENT_ITERATIONS = 6;
+
+  // Helper: Refresh live interactive elements from active tab before agent step
+  const observeActiveTabElements = async (): Promise<{ elements: InteractiveElement[]; url: string; title: string; cleanedText: string }> => {
+    let currentElements = useNexusStore.getState().interactiveElements;
+    const ctx = useNexusStore.getState().pageContext;
+    let url = ctx?.url || window.location.href;
+    let title = ctx?.title || 'Active Webpage';
+    let cleanedText = ctx?.cleanedText || '';
+
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+      const scanRes: any = await new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: 'INDEX_PAGE_ELEMENTS', requestId: `req-${Date.now()}` },
+          (res) => resolve(res?.payload)
+        );
+      });
+      if (scanRes && Array.isArray(scanRes.elements)) {
+        currentElements = scanRes.elements;
+        setInteractiveElements(scanRes.elements);
+        if (scanRes.url) url = scanRes.url;
+        if (scanRes.title) title = scanRes.title;
+      }
+    }
+    return { elements: currentElements, url, title, cleanedText };
+  };
 
   // Live Agent Execution Pipeline
-  const executeAndVerifyAction = async (action: BrowserActionIntent, sessionId: string, stepOffset: number = 5) => {
+  const executeAndVerifyAction = async (
+    action: BrowserActionIntent,
+    sessionId: string,
+    stepOffset: number = 5,
+    isManual: boolean = false
+  ): Promise<boolean> => {
     addExecutionStep({
       stepNumber: stepOffset + 1,
       phase: 'EXECUTE',
@@ -394,7 +433,6 @@ export const App: React.FC = () => {
         );
       });
     } else {
-      // Dev environment simulated execution
       verificationRes = {
         actionId: action.actionId,
         actionType: action.actionType,
@@ -421,7 +459,7 @@ export const App: React.FC = () => {
       phase: 'VERIFY',
       description: isSuccess
         ? `Outcome verified: ${verificationRes?.verifiedStateChange || 'DOM_MUTATED'}. Post-action state confirmed.`
-        : `Verification error: DOM state mutation was not confirmed.`,
+        : `Verification error: ${verificationRes?.error || 'DOM state mutation was not confirmed.'}`,
       status: isSuccess ? 'completed' : 'failed',
     });
 
@@ -446,7 +484,10 @@ export const App: React.FC = () => {
       console.warn('[Nexus AI] Could not report verification to backend:', e);
     }
 
-    setIsAgentRunning(false);
+    // Invalidate stale Action Space after DOM-mutating execution
+    if (isSuccess && ['CLICK', 'TYPE', 'SELECT', 'NAVIGATE'].includes(action.actionType)) {
+      setInteractiveElements([]);
+    }
 
     addMessage({
       role: 'agent-action',
@@ -454,10 +495,165 @@ export const App: React.FC = () => {
       actionDetails: action,
       verificationResult: verificationRes,
     });
+
+    if (isManual || !isSuccess || action.actionType === 'COMPLETE' || action.actionType === 'FAIL') {
+      setIsAgentRunning(false);
+      activeWorkflowRef.current = null;
+    }
+
+    return isSuccess;
+  };
+
+  // Run next step in bounded multi-step agent loop
+  const runAgentIteration = async (sessionId: string, goal: string, iteration: number, baseStepOffset: number) => {
+    if (agentCancelledRef.current) {
+      setIsAgentRunning(false);
+      return;
+    }
+    if (iteration > MAX_AGENT_ITERATIONS) {
+      addExecutionStep({
+        stepNumber: baseStepOffset + 1,
+        phase: 'VERIFY',
+        description: `Stopped after reaching bounded limit of ${MAX_AGENT_ITERATIONS} steps.`,
+        status: 'completed',
+      });
+      setIsAgentRunning(false);
+      activeWorkflowRef.current = null;
+      return;
+    }
+
+    const obs = await observeActiveTabElements();
+    if (agentCancelledRef.current) {
+      setIsAgentRunning(false);
+      return;
+    }
+
+    addExecutionStep({
+      stepNumber: baseStepOffset + 1,
+      phase: 'OBSERVE',
+      description: `[Cycle ${iteration}] Indexed ${obs.elements.length} visible interactive elements on ${pageContext?.domain || 'active tab'}.`,
+      status: 'completed',
+    });
+
+    addExecutionStep({
+      stepNumber: baseStepOffset + 2,
+      phase: 'PLAN',
+      description: `[Cycle ${iteration}] Planning next step for goal: "${goal}".`,
+      status: 'completed',
+    });
+
+    try {
+      const stepRes = await authFetch(`${API_BASE}/agent/step`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          goal,
+          url: obs.url,
+          title: obs.title,
+          cleanedText: obs.cleanedText,
+          elements: obs.elements,
+        }),
+      });
+
+      if (agentCancelledRef.current) {
+        setIsAgentRunning(false);
+        return;
+      }
+
+      if (!stepRes.ok) {
+        const errBody = await stepRes.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Backend returned HTTP ${stepRes.status}`);
+      }
+
+      const stepData = await stepRes.json();
+
+      if (stepData.blocked) {
+        addExecutionStep({
+          stepNumber: baseStepOffset + 3,
+          phase: 'VALIDATE',
+          description: `Blocked by Security Policy: ${stepData.reason}`,
+          status: 'failed',
+        });
+        setIsAgentRunning(false);
+        activeWorkflowRef.current = null;
+        return;
+      }
+
+      const action: BrowserActionIntent = stepData.action;
+
+      addExecutionStep({
+        stepNumber: baseStepOffset + 3,
+        phase: 'DECIDE',
+        description: `Decided: ${action.actionType} on ${action.targetNexusId || action.targetSelector || 'viewport'} (${action.reasoning}).`,
+        status: 'completed',
+      });
+
+      addExecutionStep({
+        stepNumber: baseStepOffset + 4,
+        phase: 'VALIDATE',
+        description: 'Action validated against selector whitelist and zero-RCE policy.',
+        status: 'completed',
+      });
+
+      if (stepData.status === 'TASK_COMPLETED' || action.actionType === 'COMPLETE') {
+        addExecutionStep({
+          stepNumber: baseStepOffset + 5,
+          phase: 'VERIFY',
+          description: 'Goal determined to be complete. Workflow finished successfully.',
+          status: 'completed',
+        });
+        setIsAgentRunning(false);
+        activeWorkflowRef.current = null;
+        return;
+      }
+
+      const approvalStepNum = baseStepOffset + 5;
+      if (stepData.status === 'APPROVAL_REQUIRED') {
+        addExecutionStep({
+          stepNumber: approvalStepNum,
+          phase: 'APPROVE',
+          description: `Consequential action requires user authorization (${action.impactLevel.toUpperCase()} impact).`,
+          status: 'waiting_approval',
+        });
+        activeWorkflowRef.current = { sessionId, goal, iteration, stepOffset: approvalStepNum, isManual: false };
+        setPendingApprovalAction(action);
+        return;
+      }
+
+      addExecutionStep({
+        stepNumber: approvalStepNum,
+        phase: 'APPROVE',
+        description: 'Low-impact action auto-authorized by safety policy.',
+        status: 'completed',
+      });
+
+      const ok = await executeAndVerifyAction(action, sessionId, approvalStepNum, false);
+      if (ok && !agentCancelledRef.current && action.actionType !== 'FAIL') {
+        // Brief settle delay for DOM/navigation before next observation cycle
+        await new Promise((r) => setTimeout(r, 350));
+        await runAgentIteration(sessionId, goal, iteration + 1, approvalStepNum + 2);
+      } else {
+        setIsAgentRunning(false);
+        activeWorkflowRef.current = null;
+      }
+    } catch (err: any) {
+      addExecutionStep({
+        stepNumber: baseStepOffset + 3,
+        phase: 'DECIDE',
+        description: `Error communicating with agent backend: ${err.message}`,
+        status: 'failed',
+      });
+      setIsAgentRunning(false);
+      activeWorkflowRef.current = null;
+    }
   };
 
   // Start Autonomous Agent Workflow
   const handleStartAgentWorkflow = async (goal: string) => {
+    if (useNexusStore.getState().isAgentRunning) return;
+    agentCancelledRef.current = false;
+    approvalInFlightRef.current = false;
     setIsAgentRunning(true);
     let sessionId = `sess-${Date.now()}`;
 
@@ -480,151 +676,57 @@ export const App: React.FC = () => {
       console.warn('[Nexus AI] Backend session initialization offline; running in local mode:', e);
     }
     setCurrentSessionId(sessionId);
-
-    // 2. OBSERVE: Scan interactive elements from active page
-    let currentElements = interactiveElements;
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      const scanRes: any = await new Promise((resolve) => {
-        chrome.runtime.sendMessage(
-          { type: 'INDEX_PAGE_ELEMENTS', requestId: `req-${Date.now()}` },
-          (res) => resolve(res?.payload)
-        );
-      });
-      if (scanRes && scanRes.elements) {
-        currentElements = scanRes.elements;
-        setInteractiveElements(scanRes.elements);
-      }
-    }
-
-    addExecutionStep({
-      stepNumber: 1,
-      phase: 'OBSERVE',
-      description: `Indexed ${currentElements.length} visible interactive elements on ${pageContext?.domain || 'current page'}. Sensitive fields filtered.`,
-      status: 'completed',
-    });
-
-    // 3. PLAN & DECIDE: Request action plan from backend
-    addExecutionStep({
-      stepNumber: 2,
-      phase: 'PLAN',
-      description: `Synthesizing action sequence for goal: "${goal}".`,
-      status: 'completed',
-    });
-
-    try {
-      const stepRes = await authFetch(`${API_BASE}/agent/step`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId,
-          goal,
-          url: pageContext?.url || window.location.href,
-          title: pageContext?.title || 'Active Webpage',
-          cleanedText: pageContext?.cleanedText || '',
-          elements: currentElements,
-        }),
-      });
-
-      if (!stepRes.ok) {
-        throw new Error(`Backend returned HTTP ${stepRes.status}`);
-      }
-
-      const stepData = await stepRes.json();
-
-      if (stepData.blocked) {
-        addExecutionStep({
-          stepNumber: 3,
-          phase: 'VALIDATE',
-          description: `Blocked by Security Policy: ${stepData.reason}`,
-          status: 'failed',
-        });
-        setIsAgentRunning(false);
-        return;
-      }
-
-      const action: BrowserActionIntent = stepData.action;
-
-      addExecutionStep({
-        stepNumber: 3,
-        phase: 'DECIDE',
-        description: `Decided: ${action.actionType} on ${action.targetNexusId || action.targetSelector || 'viewport'} (${action.reasoning}).`,
-        status: 'completed',
-      });
-
-      addExecutionStep({
-        stepNumber: 4,
-        phase: 'VALIDATE',
-        description: 'Action validated against selector whitelist and zero-RCE policy.',
-        status: 'completed',
-      });
-
-      if (stepData.status === 'TASK_COMPLETED') {
-        addExecutionStep({
-          stepNumber: 5,
-          phase: 'VERIFY',
-          description: 'Goal determined to be complete. Workflow finished successfully.',
-          status: 'completed',
-        });
-        setIsAgentRunning(false);
-        return;
-      }
-
-      if (stepData.status === 'APPROVAL_REQUIRED') {
-        addExecutionStep({
-          stepNumber: 5,
-          phase: 'APPROVE',
-          description: `Consequential action requires user authorization (${action.impactLevel.toUpperCase()} impact).`,
-          status: 'waiting_approval',
-        });
-        setPendingApprovalAction(action);
-      } else {
-        addExecutionStep({
-          stepNumber: 5,
-          phase: 'APPROVE',
-          description: 'Low-impact action auto-authorized by safety policy.',
-          status: 'completed',
-        });
-        await executeAndVerifyAction(action, sessionId, 5);
-      }
-    } catch (err: any) {
-      addExecutionStep({
-        stepNumber: 3,
-        phase: 'DECIDE',
-        description: `Error communicating with agent backend: ${err.message}`,
-        status: 'failed',
-      });
-      setIsAgentRunning(false);
-    }
+    await runAgentIteration(sessionId, goal, 1, 0);
   };
 
-  // Execute Approved Action
+  // Execute Approved Action (with duplicate-click guard + multi-step continuation)
   const handleApproveAction = async (action: BrowserActionIntent) => {
-    setPendingApprovalAction(null);
-    updateExecutionStep(5, { status: 'completed', description: 'User approved action execution.' });
+    if (approvalInFlightRef.current || agentCancelledRef.current) return;
+    approvalInFlightRef.current = true;
+    try {
+      setPendingApprovalAction(null);
+      const wf = activeWorkflowRef.current;
+      const stepOffset = wf?.stepOffset ?? 5;
+      const sessionId = wf?.sessionId || currentSessionId || `sess-${Date.now()}`;
 
-    if (currentSessionId) {
-      try {
-        await authFetch(`${API_BASE}/agent/approval`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionId: currentSessionId,
-            actionId: action.actionId,
-            approved: true,
-          }),
-        });
-      } catch (e) {
-        console.warn('[Nexus AI] Could not record approval on backend:', e);
+      updateExecutionStep(stepOffset, { status: 'completed', description: 'User approved action execution.' });
+
+      if (currentSessionId) {
+        try {
+          await authFetch(`${API_BASE}/agent/approval`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId,
+              actionId: action.actionId,
+              approved: true,
+            }),
+          });
+        } catch (e) {
+          console.warn('[Nexus AI] Could not record approval on backend:', e);
+        }
       }
-    }
 
-    await executeAndVerifyAction(action, currentSessionId || `sess-${Date.now()}`, 5);
+      const ok = await executeAndVerifyAction(action, sessionId, stepOffset, wf?.isManual ?? true);
+      if (ok && wf && !wf.isManual && !agentCancelledRef.current && action.actionType !== 'COMPLETE' && action.actionType !== 'FAIL') {
+        await new Promise((r) => setTimeout(r, 350));
+        await runAgentIteration(sessionId, wf.goal, wf.iteration + 1, stepOffset + 2);
+      } else {
+        setIsAgentRunning(false);
+        activeWorkflowRef.current = null;
+      }
+    } finally {
+      approvalInFlightRef.current = false;
+    }
   };
 
   const handleRejectAction = async () => {
     const action = pendingApprovalAction;
+    const wf = activeWorkflowRef.current;
+    const stepOffset = wf?.stepOffset ?? 5;
     setPendingApprovalAction(null);
-    updateExecutionStep(5, { status: 'failed', description: 'User declined action execution at Human Approval Gate.' });
+    activeWorkflowRef.current = null;
+    updateExecutionStep(stepOffset, { status: 'failed', description: 'User declined action execution at Human Approval Gate.' });
     setIsAgentRunning(false);
 
     if (currentSessionId && action) {
@@ -645,6 +747,8 @@ export const App: React.FC = () => {
   };
 
   const handleCancelAgentWorkflow = async () => {
+    agentCancelledRef.current = true;
+    activeWorkflowRef.current = null;
     if (currentSessionId) {
       try {
         await authFetch(`${API_BASE}/agent/cancel`, {
@@ -784,7 +888,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-screen w-full bg-gray-50 dark:bg-nexus-darkBg select-none">
+    <div className="flex flex-col h-screen w-full bg-gray-50 dark:bg-nexus-darkBg select-text">
       <Header onRefreshContext={fetchPageContext} />
 
       <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-2 space-y-2">
@@ -795,7 +899,18 @@ export const App: React.FC = () => {
         />
 
         <div className="flex-1 min-h-0 bg-white dark:bg-nexus-darkCard border border-gray-200 dark:border-nexus-darkBorder rounded-xl overflow-hidden shadow-xs">
-          {activeTabNav === 'chat' && <ChatTab onSendMessage={handleSendMessage} />}
+          {activeTabNav === 'chat' && (
+            <ChatTab
+              onSendMessage={handleSendMessage}
+              onCancelGeneration={() => {
+                if (activeRequestAbortRef.current) {
+                  activeRequestAbortRef.current.abort();
+                  activeRequestAbortRef.current = null;
+                }
+                setIsGenerating(false);
+              }}
+            />
+          )}
           {activeTabNav === 'agent' && (
             <AgentTab
               onStartAgentWorkflow={handleStartAgentWorkflow}

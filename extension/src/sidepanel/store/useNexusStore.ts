@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { PageContext, InteractiveElement, BrowserActionIntent, ActionVerificationResult } from '../../types/messages';
+import { PageContext, JobContext, InteractiveElement, BrowserActionIntent, ActionVerificationResult } from '../../types/messages';
 
 export interface UserProfile {
   id: string;
@@ -36,9 +36,11 @@ interface NexusState {
 
   // Active Webpage Context
   pageContext: PageContext | null;
+  selectedJobContext: JobContext | null;
   isLoadingContext: boolean;
   interactiveElements: InteractiveElement[];
   setPageContext: (ctx: PageContext | null) => void;
+  setSelectedJobContext: (job: JobContext | null) => void;
   setIsLoadingContext: (loading: boolean) => void;
   setInteractiveElements: (elements: InteractiveElement[]) => void;
 
@@ -93,9 +95,11 @@ export const useNexusStore = create<NexusState>((set) => ({
   setActiveTabNav: (activeTabNav) => set({ activeTabNav }),
 
   pageContext: null,
+  selectedJobContext: null,
   isLoadingContext: false,
   interactiveElements: [],
   setPageContext: (pageContext) => set({ pageContext }),
+  setSelectedJobContext: (selectedJobContext) => set({ selectedJobContext }),
   setIsLoadingContext: (isLoadingContext) => set({ isLoadingContext }),
   setInteractiveElements: (interactiveElements) => set({ interactiveElements }),
 

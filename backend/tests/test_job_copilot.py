@@ -38,6 +38,12 @@ from backend.app.jobs.generator import ApplicationMaterialGenerator
 client = TestClient(app)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _manage_test_client():
+    with client:
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Fixtures & Helpers
 # ---------------------------------------------------------------------------

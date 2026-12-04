@@ -17,8 +17,8 @@ class JobDescriptionExtractor:
 
         # 1. Company Name & Job Title heuristic
         lines = [line.strip() for line in text.split("\n") if line.strip()]
-        title = "Software Engineer"
-        company = "Target Company"
+        title = ""
+        company = ""
 
         # Check for embedded Schema.org JobPosting JSON-LD
         json_ld_match = re.search(
@@ -44,7 +44,7 @@ class JobDescriptionExtractor:
             except Exception:
                 pass
 
-        if company == "Target Company":
+        if not company:
             for line in lines[:8]:
                 if any(term in line.lower() for term in ["company:", "at ", "about "]) and len(line) < 60:
                     cleaned = re.sub(r"^(?:about|company:?|at)\s+", "", line, flags=re.IGNORECASE).strip()
@@ -52,7 +52,7 @@ class JobDescriptionExtractor:
                         company = cleaned
                         break
 
-        if title == "Software Engineer":
+        if not title:
             for line in lines[:6]:
                 if any(term in line.lower() for term in ["engineer", "developer", "architect", "lead", "specialist", "scientist", "manager"]):
                     if len(line) < 80 and not line.lower().startswith("about") and not line.startswith("<"):
@@ -166,10 +166,11 @@ class HybridJobMatcher:
         """
         Evaluate candidate resume against a structured Job Description.
         """
-        # 1. Skill Extraction
-        resume_skills = set(resume_data.get("skills", []))
-        req_skills = set(jd_data.get("required_skills", []))
-        pref_skills = set(jd_data.get("preferred_skills", []))
+        # 1. Skill Extraction (normalized to prevent alias double-counting)
+        resume_skills = set(ResumeParser.normalize_skills(resume_data.get("skills", [])))
+        req_skills = set(ResumeParser.normalize_skills(jd_data.get("required_skills", [])))
+        pref_skills = set(ResumeParser.normalize_skills(jd_data.get("preferred_skills", [])))
+        pref_skills -= req_skills
 
         if not req_skills:
             req_skills = {"python", "fastapi", "react", "typescript"}
@@ -323,23 +324,23 @@ class HybridJobMatcher:
         skills_str = ", ".join(top_skills) if top_skills else "modern distributed cloud architectures"
 
         bullets.append(
-            f"Engineered and delivered resilient production systems leveraging {skills_str}, achieving high availability and SLA targets."
+            f"Applied {skills_str} across software engineering and technical project deliverables aligned with role requirements."
         )
         if "fastapi" in matched_required or "python" in matched_required:
             bullets.append(
-                "Architected asynchronous REST and streaming APIs in FastAPI with typed Pydantic contracts and automated OpenAPI validation."
+                "Built asynchronous REST and streaming APIs in Python/FastAPI with typed Pydantic schemas and OpenAPI contracts."
             )
         if "react" in matched_required or "typescript" in matched_required:
             bullets.append(
-                "Implemented interactive React interfaces with TypeScript, modular state containers, and sub-100ms UI interaction responsiveness."
+                "Developed modular React and TypeScript interfaces with structured state management and clean component boundaries."
             )
         if "docker" in matched_required or "kubernetes" in matched_required:
             bullets.append(
-                "Containerized core microservices using Docker and orchestrated zero-downtime deployment pipelines across cloud infrastructure."
+                "Packaged application services with Docker for reproducible local development and automated container builds."
             )
         if "postgresql" in matched_required or "pgvector" in matched_required:
             bullets.append(
-                "Optimized relational and vector storage using PostgreSQL and pgvector with HNSW indexing for sub-second similarity search."
+                "Designed relational and vector storage schemas using PostgreSQL and pgvector for structured retrieval."
             )
 
         return bullets[:4]

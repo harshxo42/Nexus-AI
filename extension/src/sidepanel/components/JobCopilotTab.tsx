@@ -16,12 +16,18 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useNexusStore } from '../store/useNexusStore';
+import { JobContext } from '../../types/messages';
 import { API_BASE } from '../../config';
+import { authFetch } from '../utils/authFetch';
+import { copyTextToClipboard } from '../utils/clipboard';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 const BACKEND_BASE = `${API_BASE}/jobs`;
+const MAX_RESUME_BYTES = 5 * 1024 * 1024;
+const ALLOWED_RESUME_EXTS = ['.pdf', '.docx', '.txt'];
 
 export const JobCopilotTab: React.FC = () => {
-  const { pageContext, accessToken } = useNexusStore();
+  const { pageContext, selectedJobContext, setSelectedJobContext, accessToken, setIsLoginModalOpen } = useNexusStore();
   const [activeSubTab, setActiveSubTab] = useState<'match' | 'resumes' | 'materials' | 'tracker'>('match');
 
   // Resumes State
@@ -30,13 +36,18 @@ export const JobCopilotTab: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadCategory, setUploadCategory] = useState('Full Stack');
   const [uploadName, setUploadName] = useState('');
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
 
-  // Match & Job Extractor State
-  const [jobDescription, setJobDescription] = useState('');
-  const [roleTitle, setRoleTitle] = useState('Software Engineer');
-  const [companyName, setCompanyName] = useState('Target Company');
+  // Match & Job Extractor State (backed by selectedJobContext single source of truth)
+  const [jobDescription, setJobDescription] = useState(selectedJobContext?.text || '');
+  const [roleTitle, setRoleTitle] = useState(selectedJobContext?.title || '');
+  const [companyName, setCompanyName] = useState(selectedJobContext?.company || '');
+  const [jobLocation, setJobLocation] = useState(selectedJobContext?.location || '');
   const [isScanningPage, setIsScanningPage] = useState(false);
+  const [scanStatus, setScanStatus] = useState<{ kind: 'info' | 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [isMatching, setIsMatching] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
   const [matchResult, setMatchResult] = useState<any | null>(null);
   const [multiRanking, setMultiRanking] = useState<any[] | null>(null);
 
@@ -44,12 +55,16 @@ export const JobCopilotTab: React.FC = () => {
   const [materialType, setMaterialType] = useState('cover_letter');
   const [generatedMaterial, setGeneratedMaterial] = useState<any | null>(null);
   const [isGeneratingMaterial, setIsGeneratingMaterial] = useState(false);
+  const [materialError, setMaterialError] = useState<string | null>(null);
   const [copiedMaterial, setCopiedMaterial] = useState(false);
+  const [isEditingMaterial, setIsEditingMaterial] = useState(false);
+  const [editableMaterialText, setEditableMaterialText] = useState('');
 
   // Applications Tracker State
   const [applications, setApplications] = useState<any[]>([]);
   const [isLoadingApps, setIsLoadingApps] = useState(false);
   const [isSavingApp, setIsSavingApp] = useState(false);
+  const [trackerError, setTrackerError] = useState<string | null>(null);
 
   const getHeaders = (isJson = true) => {
     const headers: Record<string, string> = {};
@@ -61,12 +76,14 @@ export const JobCopilotTab: React.FC = () => {
   // 1. Fetch user resumes
   const fetchResumes = async () => {
     try {
-      const res = await fetch(`${BACKEND_BASE}/resumes`, { headers: getHeaders() });
+      const res = await authFetch(`${BACKEND_BASE}/resumes`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
         setResumes(data);
-        if (data.length > 0 && !selectedResumeId) {
+        if (data.length > 0 && (!selectedResumeId || (selectedResumeId !== 'ALL' && !data.some((r: any) => r.id === selectedResumeId)))) {
           setSelectedResumeId(data[0].id);
+        } else if (data.length === 0) {
+          setSelectedResumeId('');
         }
       }
     } catch (_) {}
@@ -75,13 +92,17 @@ export const JobCopilotTab: React.FC = () => {
   // 2. Fetch tracked applications
   const fetchApplications = async () => {
     setIsLoadingApps(true);
+    setTrackerError(null);
     try {
-      const res = await fetch(`${BACKEND_BASE}/applications`, { headers: getHeaders() });
+      const res = await authFetch(`${BACKEND_BASE}/applications`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
         setApplications(data);
+      } else if (res.status === 401) {
+        setTrackerError('Sign in to view and persist tracked job applications.');
       }
     } catch (_) {
+      setTrackerError('Unable to reach backend tracker.');
     } finally {
       setIsLoadingApps(false);
     }
@@ -90,88 +111,199 @@ export const JobCopilotTab: React.FC = () => {
   useEffect(() => {
     fetchResumes();
     fetchApplications();
-    if (pageContext?.cleanedText) {
-      setJobDescription(pageContext.cleanedText.slice(0, 4000));
-      setRoleTitle(pageContext.title.slice(0, 50));
-      setCompanyName(pageContext.domain);
-    }
-  }, [pageContext]);
+  }, [accessToken]);
 
-  // Handle Resume Upload
+  // Keep local inputs synchronized when selectedJobContext changes (never overwrite from unrelated tab switches)
+  useEffect(() => {
+    if (selectedJobContext) {
+      setRoleTitle(selectedJobContext.title || '');
+      setCompanyName(selectedJobContext.company || '');
+      setJobLocation(selectedJobContext.location || '');
+      setJobDescription(selectedJobContext.text || '');
+    }
+  }, [selectedJobContext]);
+
+  const updateJobContextField = (patch: Partial<JobContext>) => {
+    const nextTitle = patch.title !== undefined ? patch.title : roleTitle;
+    const nextCompany = patch.company !== undefined ? patch.company : companyName;
+    const nextLocation = patch.location !== undefined ? patch.location : jobLocation;
+    const nextText = patch.text !== undefined ? patch.text : jobDescription;
+    const missingFields: string[] = [];
+    if (!nextTitle.trim()) missingFields.push('title');
+    if (!nextCompany.trim()) missingFields.push('company');
+    if (nextText.trim().length < 100) missingFields.push('text');
+
+    setSelectedJobContext({
+      title: nextTitle,
+      company: nextCompany,
+      location: nextLocation || undefined,
+      employmentType: selectedJobContext?.employmentType,
+      workplaceType: selectedJobContext?.workplaceType,
+      url: selectedJobContext?.url || pageContext?.url || '',
+      jobId: selectedJobContext?.jobId,
+      text: nextText,
+      source: selectedJobContext?.source || 'manual',
+      confidence: missingFields.length === 0 ? 'high' : missingFields.length === 1 ? 'medium' : 'low',
+      missingFields,
+      extractedAt: selectedJobContext?.extractedAt || Date.now(),
+      isComplete: missingFields.length === 0,
+    });
+  };
+
+  // Handle Resume Upload (with explicit validation, authFetch, error feedback & input reset)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
+
+    setUploadError(null);
+    setUploadSuccess(null);
+
+    const ext = file.name.includes('.') ? `.${file.name.split('.').pop()!.toLowerCase()}` : '';
+    if (!ALLOWED_RESUME_EXTS.includes(ext)) {
+      setUploadError(`Unsupported file type "${ext || 'unknown'}". Please upload a PDF, DOCX, or TXT file.`);
+      inputEl.value = '';
+      return;
+    }
+    if (file.size === 0) {
+      setUploadError('The selected file is empty (0 bytes).');
+      inputEl.value = '';
+      return;
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setUploadError(`File exceeds the 5 MB limit (${(file.size / (1024 * 1024)).toFixed(2)} MB).`);
+      inputEl.value = '';
+      return;
+    }
 
     setIsUploading(true);
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('name', uploadName || file.name.replace(/\.[^/.]+$/, ''));
+    formData.append('name', uploadName.trim() || file.name.replace(/\.[^/.]+$/, ''));
     formData.append('category', uploadCategory);
 
     try {
-      const res = await fetch(`${BACKEND_BASE}/resumes/upload`, {
+      const res = await authFetch(`${BACKEND_BASE}/resumes/upload`, {
         method: 'POST',
-        headers: getHeaders(false),
         body: formData,
       });
-      if (res.ok) {
-        setUploadName('');
-        await fetchResumes();
-        setActiveSubTab('match');
+
+      if (res.status === 401) {
+        setIsLoginModalOpen(true);
+        setUploadError('Session expired or not signed in. Please sign in and retry your upload.');
+        return;
       }
-    } catch (err) {
-      console.error('Resume upload failed:', err);
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUploadError(data.detail || `Resume upload failed (HTTP ${res.status}).`);
+        return;
+      }
+
+      const createdResume = data.resume;
+      setUploadName('');
+      setUploadSuccess(`Uploaded "${createdResume?.name || file.name}" (${createdResume?.parsed_data?.skills?.length || 0} skills detected).`);
+      await fetchResumes();
+      if (createdResume?.id) {
+        setSelectedResumeId(createdResume.id);
+      }
+    } catch (err: any) {
+      setUploadError(err?.message || 'Network error while uploading resume.');
     } finally {
       setIsUploading(false);
-      e.target.value = '';
+      inputEl.value = '';
     }
   };
 
   // Handle Resume Delete
   const handleDeleteResume = async (id: string) => {
+    setUploadError(null);
+    setUploadSuccess(null);
     try {
-      const res = await fetch(`${BACKEND_BASE}/resumes/${id}`, {
+      const res = await authFetch(`${BACKEND_BASE}/resumes/${id}`, {
         method: 'DELETE',
         headers: getHeaders(),
       });
       if (res.ok) {
-        setResumes((prev) => prev.filter((r) => r.id !== id));
-        if (selectedResumeId === id) setSelectedResumeId('');
+        const remaining = resumes.filter((r) => r.id !== id);
+        setResumes(remaining);
+        if (selectedResumeId === id) {
+          setSelectedResumeId(remaining[0]?.id || '');
+        }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        setUploadError(errBody.detail || `Failed to delete resume (HTTP ${res.status}).`);
       }
-    } catch (_) {}
+    } catch (err: any) {
+      setUploadError(err?.message || 'Network error while deleting resume.');
+    }
   };
 
-  // Scan Active Page for Job Details
+  // Scan Active Page for Job Details via background router (handles normal windows & content-script injection)
   const handleScanPage = async () => {
     setIsScanningPage(true);
+    setScanStatus({ kind: 'info', text: 'Scanning active tab for job description...' });
     try {
-      if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tab?.id) {
-          const resp = await chrome.tabs.sendMessage(tab.id, {
-            type: 'EXTRACT_JOB_DETAILS',
-            requestId: String(Date.now()),
-          });
-          if (resp?.payload) {
-            setRoleTitle(resp.payload.title || 'Role');
-            setCompanyName(resp.payload.company || 'Company');
-            setJobDescription(resp.payload.text || '');
-            setIsScanningPage(false);
-            return;
+      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        const resp: any = await new Promise((resolve) => {
+          chrome.runtime.sendMessage(
+            { type: 'EXTRACT_JOB_DETAILS', requestId: String(Date.now()) },
+            (r) => resolve(r)
+          );
+        });
+        if (resp?.skippedAuthOrRestricted) {
+          setScanStatus({ kind: 'warning', text: 'Unsupported or restricted browser page. Open a job posting tab.' });
+          return;
+        }
+        if (resp?.payload && (resp.payload.text || resp.payload.title || resp.payload.company)) {
+          const ctx: JobContext = resp.payload;
+          setSelectedJobContext(ctx);
+          setRoleTitle(ctx.title || '');
+          setCompanyName(ctx.company || '');
+          setJobLocation(ctx.location || '');
+          setJobDescription(ctx.text || '');
+          if (ctx.missingFields?.length > 0 || ctx.isComplete === false || (ctx.text || '').length < 100) {
+            const missingLabel = ctx.missingFields?.length ? ` Missing: ${ctx.missingFields.join(', ')}.` : '';
+            setScanStatus({
+              kind: 'warning',
+              text: `Partial job details extracted (${ctx.source}).${missingLabel} Review fields below before matching or generating.`,
+            });
+          } else {
+            setScanStatus({
+              kind: 'success',
+              text: `Extracted "${ctx.title}" at ${ctx.company} (${ctx.source}, ${ctx.confidence} confidence).`,
+            });
           }
+          return;
         }
       }
 
-      // Fallback
       if (pageContext?.cleanedText) {
+        const fallbackCtx: JobContext = {
+          title: '',
+          company: '',
+          url: pageContext.url,
+          text: pageContext.cleanedText,
+          source: 'generic-page',
+          confidence: 'low',
+          missingFields: ['title', 'company'],
+          extractedAt: Date.now(),
+          isComplete: false,
+        };
+        setSelectedJobContext(fallbackCtx);
         setJobDescription(pageContext.cleanedText);
-        setRoleTitle(pageContext.title || 'Role');
-        setCompanyName(pageContext.domain || 'Target Company');
+        setRoleTitle('');
+        setCompanyName('');
+        setJobLocation('');
+        setScanStatus({
+          kind: 'warning',
+          text: 'Used general page text. Please fill in Role Title and Company Name before generating materials.',
+        });
+      } else {
+        setScanStatus({ kind: 'error', text: 'Extraction failed — no readable job description found on active tab.' });
       }
-    } catch (_) {
-      if (pageContext?.cleanedText) {
-        setJobDescription(pageContext.cleanedText);
-      }
+    } catch (err: any) {
+      setScanStatus({ kind: 'error', text: err?.message || 'Extraction failed.' });
     } finally {
       setIsScanningPage(false);
     }
@@ -179,7 +311,15 @@ export const JobCopilotTab: React.FC = () => {
 
   // Run Hybrid Match
   const handleRunMatch = async () => {
-    if (!jobDescription.trim()) return;
+    setMatchError(null);
+    if (resumes.length === 0) {
+      setMatchError('No resumes uploaded yet. Upload a PDF, DOCX, or TXT resume in the Resumes tab first.');
+      return;
+    }
+    if (jobDescription.trim().length < 30) {
+      setMatchError('Please scan a job posting or paste a job description (at least 30 characters).');
+      return;
+    }
     setIsMatching(true);
     setMatchResult(null);
     setMultiRanking(null);
@@ -187,60 +327,116 @@ export const JobCopilotTab: React.FC = () => {
     try {
       const body: any = {
         jobDescription,
+        jobData: {
+          title: roleTitle.trim() || undefined,
+          company: companyName.trim() || undefined,
+          location: jobLocation.trim() || selectedJobContext?.location || undefined,
+          workplace_type: selectedJobContext?.workplaceType || undefined,
+          employment_type: selectedJobContext?.employmentType || undefined,
+          url: selectedJobContext?.url || pageContext?.url || undefined,
+        },
       };
       if (selectedResumeId && selectedResumeId !== 'ALL') {
         body.resumeId = selectedResumeId;
       }
 
-      const res = await fetch(`${BACKEND_BASE}/match`, {
+      const res = await authFetch(`${BACKEND_BASE}/match`, {
         method: 'POST',
         headers: getHeaders(),
         body: JSON.stringify(body),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data.ranked_resumes) {
-          setMultiRanking(data.ranked_resumes);
-          setMatchResult(data.top_match);
-        } else {
-          setMatchResult(data);
-        }
+      if (res.status === 401) {
+        setIsLoginModalOpen(true);
+        setMatchError('Authentication required. Please sign in to run ATS matching.');
+        return;
       }
-    } catch (err) {
-      console.error('Match failed:', err);
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMatchError(data.detail || `ATS match failed (HTTP ${res.status}).`);
+        return;
+      }
+
+      if (data.ranked_resumes) {
+        setMultiRanking(data.ranked_resumes);
+        setMatchResult(data.top_match);
+      } else {
+        setMatchResult(data);
+      }
+    } catch (err: any) {
+      setMatchError(err?.message || 'Network error while running ATS match.');
     } finally {
       setIsMatching(false);
     }
   };
 
-  // Generate Materials
+  // Generate Materials (with validation & error surfacing)
   const handleGenerateMaterial = async () => {
+    if (isGeneratingMaterial) return;
+    setMaterialError(null);
+
+    if (resumes.length === 0) {
+      setMaterialError('No resume uploaded. Upload a resume in the Resumes tab before generating materials.');
+      return;
+    }
+    const effectiveResumeId =
+      selectedResumeId && selectedResumeId !== 'ALL' ? selectedResumeId : resumes[0]?.id;
+    if (!effectiveResumeId) {
+      setMaterialError('Please select a source resume.');
+      return;
+    }
+    if (jobDescription.trim().length < 30) {
+      setMaterialError('Job description is missing or too short. Scan a job tab or enter job details in Match & ATS first.');
+      return;
+    }
+    if (!roleTitle.trim() || !companyName.trim()) {
+      setMaterialError('Role Title and Company Name are required before generating tailored materials. Review the Job Context in Match & ATS.');
+      return;
+    }
+
     setIsGeneratingMaterial(true);
     setGeneratedMaterial(null);
     setCopiedMaterial(false);
+    setIsEditingMaterial(false);
 
     try {
-      const body: any = {
-        materialType,
-        jobDescription: jobDescription || `${roleTitle} at ${companyName}`,
-      };
-      if (selectedResumeId && selectedResumeId !== 'ALL') {
-        body.resumeId = selectedResumeId;
-      }
-
-      const res = await fetch(`${BACKEND_BASE}/generate`, {
+      const res = await authFetch(`${BACKEND_BASE}/generate`, {
         method: 'POST',
         headers: getHeaders(),
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          materialType,
+          resumeId: effectiveResumeId,
+          jobDescription: jobDescription.trim(),
+          jobData: {
+            title: roleTitle.trim(),
+            company: companyName.trim(),
+            location: jobLocation.trim() || selectedJobContext?.location || undefined,
+            workplace_type: selectedJobContext?.workplaceType || undefined,
+            employment_type: selectedJobContext?.employmentType || undefined,
+            url: selectedJobContext?.url || pageContext?.url || undefined,
+          },
+        }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        setGeneratedMaterial(data);
+      if (res.status === 401) {
+        setIsLoginModalOpen(true);
+        setMaterialError('Authentication required. Please sign in and retry.');
+        return;
       }
-    } catch (err) {
-      console.error('Generation failed:', err);
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setMaterialError(data.detail || `Material generation failed (HTTP ${res.status}).`);
+        return;
+      }
+
+      setGeneratedMaterial(data);
+      setEditableMaterialText(
+        typeof data.content === 'string' ? data.content : JSON.stringify(data.content, null, 2)
+      );
+    } catch (err: any) {
+      setMaterialError(err?.message || 'Network error during material generation.');
     } finally {
       setIsGeneratingMaterial(false);
     }
@@ -248,19 +444,29 @@ export const JobCopilotTab: React.FC = () => {
 
   // Save to Tracker
   const handleSaveToTracker = async () => {
+    const cleanCompany = (companyName || matchResult?.company || '').trim();
+    const cleanRole = (roleTitle || matchResult?.role_title || '').trim();
+    if (!cleanCompany || !cleanRole) {
+      setTrackerError('Company Name and Role Title are required before saving to the Application Tracker.');
+      return;
+    }
     setIsSavingApp(true);
+    setTrackerError(null);
     try {
       const body = {
-        company: companyName || matchResult?.company || 'Target Company',
-        role: roleTitle || matchResult?.role_title || 'Software Engineer',
-        url: pageContext?.url || undefined,
-        match_score: matchResult?.match_score || 85,
+        company: cleanCompany,
+        role: cleanRole,
+        url: selectedJobContext?.url || pageContext?.url || undefined,
+        location: jobLocation.trim() || selectedJobContext?.location || undefined,
+        workplace_type: selectedJobContext?.workplaceType?.toLowerCase() || undefined,
+        job_description: jobDescription.slice(0, 4000) || undefined,
+        match_score: matchResult?.match_score || undefined,
         match_breakdown: matchResult?.breakdown || undefined,
-        resume_id: selectedResumeId !== 'ALL' ? selectedResumeId : undefined,
+        resume_id: selectedResumeId && selectedResumeId !== 'ALL' ? selectedResumeId : resumes[0]?.id,
         status: 'saved',
       };
 
-      const res = await fetch(`${BACKEND_BASE}/applications`, {
+      const res = await authFetch(`${BACKEND_BASE}/applications`, {
         method: 'POST',
         headers: getHeaders(),
         body: JSON.stringify(body),
@@ -269,9 +475,12 @@ export const JobCopilotTab: React.FC = () => {
       if (res.ok) {
         await fetchApplications();
         setActiveSubTab('tracker');
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        setTrackerError(errBody.detail || `Failed to save job (HTTP ${res.status}).`);
       }
-    } catch (err) {
-      console.error('Save application failed:', err);
+    } catch (err: any) {
+      setTrackerError(err?.message || 'Network error while saving job.');
     } finally {
       setIsSavingApp(false);
     }
@@ -280,7 +489,7 @@ export const JobCopilotTab: React.FC = () => {
   // Update Application Status in Tracker
   const handleUpdateStatus = async (appId: number, newStatus: string) => {
     try {
-      const res = await fetch(`${BACKEND_BASE}/applications/${appId}`, {
+      const res = await authFetch(`${BACKEND_BASE}/applications/${appId}`, {
         method: 'PATCH',
         headers: getHeaders(),
         body: JSON.stringify({ status: newStatus }),
@@ -296,7 +505,7 @@ export const JobCopilotTab: React.FC = () => {
   // Delete Application
   const handleDeleteApp = async (appId: number) => {
     try {
-      const res = await fetch(`${BACKEND_BASE}/applications/${appId}`, {
+      const res = await authFetch(`${BACKEND_BASE}/applications/${appId}`, {
         method: 'DELETE',
         headers: getHeaders(),
       });
@@ -306,17 +515,21 @@ export const JobCopilotTab: React.FC = () => {
     } catch (_) {}
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedMaterial(true);
-    setTimeout(() => setCopiedMaterial(false), 2000);
+  const copyToClipboard = async (text: string) => {
+    const res = await copyTextToClipboard(text);
+    if (res.ok) {
+      setCopiedMaterial(true);
+      setTimeout(() => setCopiedMaterial(false), 2000);
+    } else {
+      setMaterialError(res.error || 'Clipboard copy failed.');
+    }
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] overflow-y-auto px-4 py-3 space-y-3.5 text-xs text-gray-800 dark:text-gray-200">
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-3.5 text-xs text-gray-800 dark:text-gray-200 select-text">
       {/* Navigation Sub-Tabs */}
       <div className="flex items-center justify-between border-b border-gray-200 dark:border-gray-800 pb-2">
-        <div className="flex space-x-1.5">
+        <div className="flex flex-wrap gap-1.5">
           <button
             onClick={() => setActiveSubTab('match')}
             className={`px-2.5 py-1 rounded-md font-semibold text-[11px] flex items-center space-x-1 transition-colors ${
@@ -387,19 +600,45 @@ export const JobCopilotTab: React.FC = () => {
             <div className="grid grid-cols-2 gap-2">
               <input
                 type="text"
-                placeholder="Role Title"
+                placeholder="Role Title (e.g. Associate AI Engineer)"
                 value={roleTitle}
-                onChange={(e) => setRoleTitle(e.target.value)}
+                onChange={(e) => {
+                  setRoleTitle(e.target.value);
+                  updateJobContextField({ title: e.target.value });
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-xs font-semibold"
               />
               <input
                 type="text"
-                placeholder="Company"
+                placeholder="Company Name (e.g. Optum)"
                 value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
+                onChange={(e) => {
+                  setCompanyName(e.target.value);
+                  updateJobContextField({ company: e.target.value });
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-xs font-semibold"
               />
             </div>
+
+            {selectedJobContext && (selectedJobContext.location || selectedJobContext.workplaceType || selectedJobContext.employmentType) && (
+              <div className="flex flex-wrap gap-1.5 text-[10px] text-gray-600 dark:text-gray-300">
+                {selectedJobContext.location && (
+                  <span className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700">
+                    {selectedJobContext.location}
+                  </span>
+                )}
+                {selectedJobContext.workplaceType && (
+                  <span className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700">
+                    {selectedJobContext.workplaceType}
+                  </span>
+                )}
+                {selectedJobContext.employmentType && (
+                  <span className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700">
+                    {selectedJobContext.employmentType}
+                  </span>
+                )}
+              </div>
+            )}
 
             {/* Resume Select */}
             <div className="flex items-center space-x-2">
@@ -418,22 +657,50 @@ export const JobCopilotTab: React.FC = () => {
               </select>
             </div>
 
+            {scanStatus && (
+              <div
+                className={`p-2 rounded-lg border text-[11px] ${
+                  scanStatus.kind === 'success'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                    : scanStatus.kind === 'warning'
+                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300'
+                    : scanStatus.kind === 'error'
+                    ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300'
+                    : 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300'
+                }`}
+              >
+                {scanStatus.text}
+              </div>
+            )}
+
             <textarea
               rows={4}
               placeholder="Paste Job Description text here or scan active tab..."
               value={jobDescription}
-              onChange={(e) => setJobDescription(e.target.value)}
-              className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-[11px] font-mono resize-none focus:outline-none focus:ring-1 focus:ring-blue-500"
+              onChange={(e) => {
+                setJobDescription(e.target.value);
+                updateJobContextField({ text: e.target.value });
+              }}
+              className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-[11px] font-mono resize-y focus:outline-none focus:ring-1 focus:ring-blue-500 select-text"
             />
+
+            {matchError && (
+              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300">
+                {matchError}
+              </div>
+            )}
 
             <button
               onClick={handleRunMatch}
-              disabled={isMatching || !jobDescription.trim()}
-              className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-50"
+              disabled={isMatching || jobDescription.trim().length < 30 || resumes.length === 0}
+              className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Sparkles size={13} />
-              <span>{isMatching ? 'Benchmarking ATS Alignment...' : 'Calculate ATS & Match Score'}</span>
+              <span>{isMatching ? 'Benchmarking Alignment...' : 'Calculate Alignment & Rank Resumes'}</span>
             </button>
+            <p className="text-[10px] text-gray-400">
+              Internal heuristic alignment score for preparation only — not an official employer ATS score.
+            </p>
           </div>
 
           {/* Match Result Display */}
@@ -542,7 +809,7 @@ export const JobCopilotTab: React.FC = () => {
                     {matchResult.tailored_bullets.map((b: string, i: number) => (
                       <div
                         key={i}
-                        className="p-2 rounded bg-gray-50 dark:bg-nexus-darkBg border border-gray-100 dark:border-gray-800 text-[11px] leading-relaxed select-all"
+                        className="p-2 rounded bg-gray-50 dark:bg-nexus-darkBg border border-gray-100 dark:border-gray-800 text-[11px] leading-relaxed select-text"
                       >
                         • {b}
                       </div>
@@ -602,7 +869,21 @@ export const JobCopilotTab: React.FC = () => {
               <Upload size={14} className="text-blue-500" />
               <span>Upload New Resume</span>
             </span>
-            <p className="text-[11px] text-gray-500">Supports PDF, DOCX, and TXT (Max 5MB). PII is automatically sanitized.</p>
+            <p className="text-[11px] text-gray-500">
+              Supports PDF, DOCX, and TXT (Max 5MB). SSN and card numbers are masked prior to storage; contact details are preserved for application materials.
+            </p>
+
+            {uploadError && (
+              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300">
+                {uploadError}
+              </div>
+            )}
+
+            {uploadSuccess && (
+              <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-700 dark:text-emerald-300">
+                {uploadSuccess}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -706,8 +987,38 @@ export const JobCopilotTab: React.FC = () => {
               <span>Grounded Material Generator</span>
             </span>
             <p className="text-[11px] text-gray-500">
-              Generates company-tailored outreach strictly grounded in your verified resume achievements with zero hallucinations.
+              Generates company-tailored outreach grounded in your selected resume and job description without fabricating unverified experience.
             </p>
+
+            {materialError && (
+              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300">
+                {materialError}
+              </div>
+            )}
+
+            {resumes.length === 0 && (
+              <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-[11px] text-amber-800 dark:text-amber-300">
+                Upload a resume in the <strong>Resumes</strong> tab first to enable material generation.
+              </div>
+            )}
+
+            <div className="p-2 rounded-lg bg-gray-50 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-gray-800 dark:text-gray-200">
+                  Target Job: {roleTitle.trim() || 'Missing Role'} {companyName.trim() ? `@ ${companyName.trim()}` : '• Missing Company'}
+                </span>
+                {selectedJobContext?.confidence && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300">
+                    {selectedJobContext.confidence}
+                  </span>
+                )}
+              </div>
+              {(!roleTitle.trim() || !companyName.trim() || jobDescription.trim().length < 30) && (
+                <p className="text-[10px] text-amber-700 dark:text-amber-300 mt-1">
+                  Scan a job posting or fill Role Title, Company Name, and Job Description in Match &amp; ATS first.
+                </p>
+              )}
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -743,8 +1054,8 @@ export const JobCopilotTab: React.FC = () => {
 
             <button
               onClick={handleGenerateMaterial}
-              disabled={isGeneratingMaterial}
-              className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-50"
+              disabled={isGeneratingMaterial || resumes.length === 0}
+              className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Sparkles size={13} />
               <span>{isGeneratingMaterial ? 'Drafting Material...' : 'Generate Grounded Materials'}</span>
@@ -758,25 +1069,45 @@ export const JobCopilotTab: React.FC = () => {
                 <span className="font-bold text-gray-900 dark:text-white uppercase tracking-wider text-[10px]">
                   {generatedMaterial.material_type?.replace('_', ' ')}
                 </span>
-                <button
-                  onClick={() =>
-                    copyToClipboard(
-                      typeof generatedMaterial.content === 'string'
-                        ? generatedMaterial.content
-                        : JSON.stringify(generatedMaterial.content, null, 2)
-                    )
-                  }
-                  className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg hover:bg-gray-200 text-gray-700 dark:text-gray-300 text-[10px] flex items-center space-x-1"
-                >
-                  {copiedMaterial ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
-                  <span>{copiedMaterial ? 'Copied!' : 'Copy'}</span>
-                </button>
+                <div className="flex items-center space-x-1.5">
+                  {typeof generatedMaterial.content === 'string' && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingMaterial((v) => !v)}
+                      className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg hover:bg-gray-200 text-gray-700 dark:text-gray-300 text-[10px]"
+                    >
+                      {isEditingMaterial ? 'Preview' : 'Edit'}
+                    </button>
+                  )}
+                  <button
+                    onClick={() =>
+                      copyToClipboard(
+                        typeof generatedMaterial.content === 'string'
+                          ? editableMaterialText || generatedMaterial.content
+                          : JSON.stringify(generatedMaterial.content, null, 2)
+                      )
+                    }
+                    className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg hover:bg-gray-200 text-gray-700 dark:text-gray-300 text-[10px] flex items-center space-x-1"
+                  >
+                    {copiedMaterial ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+                    <span>{copiedMaterial ? 'Copied!' : 'Copy'}</span>
+                  </button>
+                </div>
               </div>
 
               {typeof generatedMaterial.content === 'string' ? (
-                <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-nexus-darkBg border border-gray-100 dark:border-gray-800 font-mono text-[11px] leading-relaxed whitespace-pre-wrap select-all">
-                  {generatedMaterial.content}
-                </div>
+                isEditingMaterial ? (
+                  <textarea
+                    value={editableMaterialText}
+                    onChange={(e) => setEditableMaterialText(e.target.value)}
+                    rows={10}
+                    className="w-full p-2.5 rounded-lg bg-gray-50 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700 font-mono text-[11px] leading-relaxed select-text"
+                  />
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-nexus-darkBg border border-gray-100 dark:border-gray-800 text-xs leading-relaxed select-text">
+                    <MarkdownRenderer content={editableMaterialText || generatedMaterial.content} />
+                  </div>
+                )
               ) : Array.isArray(generatedMaterial.content) ? (
                 <div className="space-y-2">
                   {generatedMaterial.content.map((item: any, idx: number) => (
@@ -816,6 +1147,12 @@ export const JobCopilotTab: React.FC = () => {
               <RefreshCw size={12} className={isLoadingApps ? 'animate-spin' : ''} />
             </button>
           </div>
+
+          {trackerError && (
+            <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300">
+              {trackerError}
+            </div>
+          )}
 
           {applications.length === 0 ? (
             <div className="text-center p-6 border border-gray-100 dark:border-gray-800 rounded-xl text-gray-400">

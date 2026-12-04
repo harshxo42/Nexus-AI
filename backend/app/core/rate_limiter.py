@@ -24,6 +24,7 @@ RATE_LIMITS = {
     "/api/v1/auth/token": 20,
     "/api/v1/auth/authorize": 20,
     "/api/v1/context": 60,
+    "/api/v1/jobs": 60,
     "/api/v1/agent": 120,
     "/api/v1/rag": 120,
 }
@@ -82,6 +83,19 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_ip = request.client.host if request.client else "127.0.0.1"
+        actor_key = client_ip
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer ") and len(auth_header) > 10:
+            raw_token = auth_header[7:].strip()
+            try:
+                from backend.app.core.auth import decode_access_token
+                payload = decode_access_token(raw_token)
+                sub = payload.get("sub")
+                if sub:
+                    actor_key = f"user:{sub}"
+            except Exception:
+                # Never trust unverified/forged tokens or allow them to create isolated buckets
+                actor_key = client_ip
         now = time.time()
         window_size = 60.0  # 1 minute
 
@@ -89,7 +103,7 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         r = self._get_redis()
         if r:
             try:
-                key = f"rate:{client_ip}:{path}"
+                key = f"rate:{actor_key}:{path}"
                 current = r.incr(key)
                 if current == 1:
                     r.expire(key, int(window_size))
@@ -105,7 +119,7 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
                 pass
 
         # 2. In-Memory fallback path
-        key = f"{client_ip}:{path}"
+        key = f"{actor_key}:{path}"
         timestamps = IN_MEMORY_RATE_STORE.get(key, [])
         # Evict timestamps older than 60s
         recent_timestamps = [t for t in timestamps if now - t < window_size]

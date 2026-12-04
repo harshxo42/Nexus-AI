@@ -1,0 +1,8 @@
+# Verified synthetic test credentials in Git history (audited 2026-12-04).
+# Neither fingerprint represents a real API key, OAuth secret, or production credential.
+
+# 1. Synthetic HS256 unit test signing string in test_google_auth_token_claims_validation()
+107992d1c1eb951eedb3f6d63dce3721ba147a13:backend/tests/test_auth_and_pkce.py:generic-api-key:337
+
+# 2. Intentionally invalid dummy key in test_gemini_live_invalid_key_rejected()
+e1e12972233e2a62601a461d69fd2fb26a0f3bbe:backend/tests/test_gemini_provider.py:generic-api-key:181

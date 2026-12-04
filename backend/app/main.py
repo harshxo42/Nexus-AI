@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 from fastapi import FastAPI, status as http_status
 from fastapi.responses import JSONResponse
@@ -6,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from backend.app.core.config import settings
 from backend.app.core.rate_limiter import RateLimiterMiddleware
 from backend.app.api.v1.router import api_router
-from backend.app.db.session import init_db
+from backend.app.db.session import init_db, engine as db_engine
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +45,34 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"[Nexus AI] Agent orchestrator upgrade deferred: {e}")
 
+    # Opt-in non-blocking Gemini startup diagnostic (never runs on /ready or /health)
+    diagnostic_task = None
+    if settings.GEMINI_DIAGNOSTICS_ENABLED:
+        try:
+            from backend.app.core.llm_provider import run_gemini_startup_diagnostic
+            diagnostic_task = asyncio.create_task(asyncio.to_thread(run_gemini_startup_diagnostic))
+        except Exception as e:
+            logger.warning(f"[Nexus AI] Gemini startup diagnostic scheduling skipped: {e}")
+
     try:
         yield
     finally:
-        # Shutdown lifecycle: cleanly close durable checkpointer connections
+        if diagnostic_task and not diagnostic_task.done():
+            diagnostic_task.cancel()
+            try:
+                await asyncio.gather(diagnostic_task, return_exceptions=True)
+            except Exception:
+                pass
+        # Shutdown lifecycle: cleanly close durable checkpointer & SQLAlchemy engine connections
         try:
             from backend.app.agent.checkpoint_factory import close_durable_checkpointer
             close_durable_checkpointer()
         except Exception as e:
             logger.warning(f"[Nexus AI] Error during checkpointer shutdown: {e}")
+        try:
+            await db_engine.dispose()
+        except Exception as e:
+            logger.warning(f"[Nexus AI] Error during DB engine disposal: {e}")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

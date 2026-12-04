@@ -1,6 +1,7 @@
 import {
   NexusMessage,
   PageContext,
+  JobContext,
   InteractiveElement,
   BrowserActionIntent,
   ActionVerificationResult,
@@ -519,6 +520,25 @@ function highlightElement(el: HTMLElement, highlight: boolean) {
   }
 }
 
+// SPA URL change detection so sidepanel invalidates stale context & Action Space
+let lastObservedHref = window.location.href;
+function notifyIfUrlChanged() {
+  if (window.location.href !== lastObservedHref) {
+    lastObservedHref = window.location.href;
+    try {
+      chrome.runtime.sendMessage({
+        type: 'SPA_URL_CHANGED',
+        payload: { url: lastObservedHref, title: document.title },
+      }).catch(() => {});
+    } catch {
+      // Ignore if sidepanel/background is inactive
+    }
+  }
+}
+window.addEventListener('popstate', notifyIfUrlChanged);
+window.addEventListener('hashchange', notifyIfUrlChanged);
+setInterval(notifyIfUrlChanged, 1200);
+
 // Listen for messages from Background Service Worker or Side Panel
 chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendResponse) => {
   if (message.type === 'PING') {
@@ -604,67 +624,354 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
   return false;
 });
 
-function extractJobPostingFromDom(): { title: string; company: string; location?: string; text: string; url: string } {
-  // 1. Check for Schema.org JobPosting JSON-LD
+const LINKEDIN_JOB_NOISE_LINE_PATTERNS: RegExp[] = [
+  /^(apply|easy apply|save|saved|share|show more|show less|follow|following|report this job|learn more|reactivate premium|try premium.*)$/i,
+  /^(see who .+ has hired for this role|people you can reach out to|meet the hiring team|how you match|hiring insights|about the company)$/i,
+  /^over \d+\s+applicants?$/i,
+  /^\d+\s+applicants?$/i,
+  /^[\d,.]+\s+followers?$/i,
+  /^promoted by hirer/i,
+  /^responses managed off linkedin/i,
+  /^chart$/i,
+  /^loading\.\.\.$/i,
+];
+
+function canonicalizeJobUrl(rawUrl: string): { url: string; jobId?: string } {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname.toLowerCase().includes('linkedin.com')) {
+      const viewMatch = parsed.pathname.match(/\/jobs\/view\/(\d+)/);
+      const currentJobId = parsed.searchParams.get('currentJobId');
+      const jobId = viewMatch?.[1] || currentJobId || undefined;
+      if (jobId) {
+        return { url: `https://www.linkedin.com/jobs/view/${jobId}/`, jobId };
+      }
+    }
+    ['refId', 'trackingId', 'trk', 'eBP', 'recommendedFlavor', 'utm_source', 'utm_medium', 'utm_campaign'].forEach(
+      (param) => parsed.searchParams.delete(param)
+    );
+    return { url: parsed.toString() };
+  } catch {
+    return { url: rawUrl };
+  }
+}
+
+function cleanJobDescriptionLines(rawText: string): string {
+  const seenBlank = new Set<string>();
+  const lines = rawText
+    .split(/\n+/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => {
+      if (!line) return false;
+      if (LINKEDIN_JOB_NOISE_LINE_PATTERNS.some((re) => re.test(line))) {
+        return false;
+      }
+      return true;
+    });
+  // Deduplicate immediate repeated consecutive lines
+  const deduped: string[] = [];
+  for (const line of lines) {
+    if (deduped[deduped.length - 1] !== line) {
+      deduped.push(line);
+    }
+  }
+  void seenBlank;
+  return deduped.join('\n\n').trim();
+}
+
+function buildJobContext(partial: {
+  title: string;
+  company: string;
+  location?: string;
+  employmentType?: string;
+  workplaceType?: string;
+  url: string;
+  jobId?: string;
+  text: string;
+  source: JobContext['source'];
+}): JobContext {
+  const cleanTitle = partial.title
+    .replace(/\s*\|\s*LinkedIn.*$/i, '')
+    .replace(/\s*with verification$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanCompany = partial.company.replace(/\s+/g, ' ').trim();
+  const cleanText = partial.text.trim();
+
+  const missingFields: string[] = [];
+  if (!cleanTitle) missingFields.push('title');
+  if (!cleanCompany) missingFields.push('company');
+  if (cleanText.length < 100) missingFields.push('text');
+
+  const presentCore = 3 - missingFields.length;
+  const confidence: JobContext['confidence'] =
+    presentCore === 3 && cleanText.length >= 180
+      ? 'high'
+      : presentCore >= 2
+      ? 'medium'
+      : 'low';
+
+  return {
+    title: cleanTitle,
+    company: cleanCompany,
+    location: partial.location?.trim() || undefined,
+    employmentType: partial.employmentType?.trim() || undefined,
+    workplaceType: partial.workplaceType?.trim() || undefined,
+    url: partial.url,
+    jobId: partial.jobId,
+    text: cleanText,
+    source: partial.source,
+    confidence,
+    missingFields,
+    extractedAt: Date.now(),
+    isComplete: missingFields.length === 0,
+  };
+}
+
+function extractCleanElementText(el: Element | null): string {
+  if (!el) return '';
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone
+    .querySelectorAll(
+      [
+        'script',
+        'style',
+        'noscript',
+        'button',
+        'nav',
+        'footer',
+        'aside',
+        'svg',
+        'canvas',
+        'figure',
+        '[role="navigation"]',
+        '.visually-hidden',
+        '.artdeco-button',
+        '.jobs-save-button',
+        '.jobs-apply-button',
+        '.jobs-apply-button--top-card',
+        '.jobs-premium-upsell',
+        '.jobs-ppc-banner',
+        '.jobs-company__box',
+        '.hirer-card__container',
+        '.job-details-how-you-match-card',
+        '.jobs-similar-jobs',
+        '.jobs-search-results-list',
+        '.scaffold-layout__list',
+        '.msg-overlay-list-bubble',
+        '[data-test-id*="apply"]',
+        '[data-test-id*="save"]',
+      ].join(', ')
+    )
+    .forEach((n) => n.remove());
+  return cleanJobDescriptionLines(clone.innerText || clone.textContent || '');
+}
+
+function extractJobPostingFromDom(): JobContext {
+  const host = window.location.hostname.toLowerCase();
+  const { url: canonicalUrl, jobId } = canonicalizeJobUrl(window.location.href);
+
+  // 1. Check for Schema.org JobPosting JSON-LD (preferred structured data)
   const jsonLdScripts = document.querySelectorAll('script[type="application/ld+json"]');
   for (const script of Array.from(jsonLdScripts)) {
     try {
       const data = JSON.parse(script.textContent || '{}');
-      const item = data['@type'] === 'JobPosting' ? data : (Array.isArray(data['@graph']) ? data['@graph'].find((g: any) => g['@type'] === 'JobPosting') : null);
-      if (item) {
-        const title = item.title || document.title;
-        const company = typeof item.hiringOrganization === 'string' ? item.hiringOrganization : (item.hiringOrganization?.name || window.location.hostname);
+      const item =
+        data['@type'] === 'JobPosting'
+          ? data
+          : Array.isArray(data['@graph'])
+          ? data['@graph'].find((g: any) => g['@type'] === 'JobPosting')
+          : null;
+      if (item && item.description) {
+        const title = item.title || '';
+        const company =
+          typeof item.hiringOrganization === 'string'
+            ? item.hiringOrganization
+            : item.hiringOrganization?.name || '';
         const descDiv = document.createElement('div');
         descDiv.innerHTML = item.description || '';
-        const descText = descDiv.textContent || descDiv.innerText || '';
-        return {
-          title,
-          company,
-          location: item.jobLocation?.address?.addressLocality || undefined,
-          text: descText.trim() || extractPageContext().cleanedText,
-          url: window.location.href,
-        };
+        const descText = extractCleanElementText(descDiv);
+        if (descText.length >= 30) {
+          const addr = item.jobLocation?.address;
+          const location = addr
+            ? [addr.addressLocality, addr.addressRegion, addr.addressCountry].filter(Boolean).join(', ')
+            : undefined;
+          return buildJobContext({
+            title,
+            company,
+            location,
+            employmentType: Array.isArray(item.employmentType) ? item.employmentType[0] : item.employmentType,
+            workplaceType: item.jobLocationType === 'TELECOMMUTE' ? 'Remote' : undefined,
+            text: descText,
+            url: canonicalUrl,
+            jobId,
+            source: 'json-ld',
+          });
+        }
       }
     } catch (_) {}
   }
 
-  // 2. DOM Selectors for major platforms
+  // 2. LinkedIn targeted adapter (supports /jobs/view/ and split-pane /jobs/search/ & /jobs/collections/)
+  if (host.includes('linkedin.com')) {
+    const detailsRoot =
+      document.querySelector('.jobs-search__job-details--wrapper') ||
+      document.querySelector('.scaffold-layout__detail') ||
+      document.querySelector('.job-view-layout') ||
+      document.querySelector('main') ||
+      document;
+
+    const liTitleSelectors = [
+      '.job-details-jobs-unified-top-card__job-title h1',
+      '.job-details-jobs-unified-top-card__job-title a',
+      '.job-details-jobs-unified-top-card__job-title',
+      '.jobs-unified-top-card__job-title',
+      '.top-card-layout__title',
+      'h1.t-24',
+      'h1',
+    ];
+    let liTitle = '';
+    for (const sel of liTitleSelectors) {
+      const el = detailsRoot.querySelector(sel) || document.querySelector(sel);
+      if (el?.textContent?.trim()) {
+        liTitle = el.textContent.replace(/\s+/g, ' ').trim();
+        break;
+      }
+    }
+
+    const liCompanySelectors = [
+      '.job-details-jobs-unified-top-card__company-name a',
+      '.job-details-jobs-unified-top-card__company-name',
+      '.jobs-unified-top-card__company-name a',
+      '.jobs-unified-top-card__company-name',
+      '.topcard__org-name-link',
+    ];
+    let liCompany = '';
+    for (const sel of liCompanySelectors) {
+      const el = detailsRoot.querySelector(sel) || document.querySelector(sel);
+      if (el?.textContent?.trim()) {
+        liCompany = el.textContent.replace(/\s+/g, ' ').trim();
+        break;
+      }
+    }
+
+    // Extract location, workplace type, and employment type from top card insights
+    const topMetaEl =
+      detailsRoot.querySelector('.job-details-jobs-unified-top-card__primary-description-container') ||
+      detailsRoot.querySelector('.jobs-unified-top-card__bullet') ||
+      detailsRoot.querySelector('.topcard__flavor--bullet');
+    const rawTopMeta = topMetaEl?.textContent?.replace(/\s+/g, ' ').trim() || '';
+    const firstMetaSegment = rawTopMeta.split('·')[0]?.trim() || '';
+    const liLocation =
+      firstMetaSegment && !/\b(applicant|ago|reposted)\b/i.test(firstMetaSegment)
+        ? firstMetaSegment.slice(0, 120)
+        : undefined;
+
+    const insightText = Array.from(
+      detailsRoot.querySelectorAll(
+        '.job-details-jobs-unified-top-card__job-insight, .job-details-fit-level-preferences button, .jobs-unified-top-card__workplace-type'
+      )
+    )
+      .map((n) => n.textContent || '')
+      .join(' ')
+      .replace(/\s+/g, ' ');
+
+    const workplaceMatch = insightText.match(/\b(On-site|Hybrid|Remote)\b/i);
+    const employmentMatch = insightText.match(/\b(Full-time|Part-time|Contract|Internship|Temporary)\b/i);
+
+    const liDescSelectors = [
+      '#job-details',
+      '.jobs-description__content .jobs-box__html-content',
+      '.jobs-description__content',
+      '.jobs-description-content__text',
+      '.jobs-box__html-content',
+      '.show-more-less-html__markup',
+    ];
+    let liDesc = '';
+    for (const sel of liDescSelectors) {
+      const el = detailsRoot.querySelector(sel) || document.querySelector(sel);
+      const extracted = extractCleanElementText(el);
+      if (extracted.length >= 60) {
+        liDesc = extracted;
+        break;
+      }
+    }
+
+    return buildJobContext({
+      title: liTitle,
+      company: liCompany,
+      location: liLocation,
+      workplaceType: workplaceMatch?.[1],
+      employmentType: employmentMatch?.[1],
+      text: liDesc,
+      url: canonicalUrl,
+      jobId,
+      source: 'linkedin-dom',
+    });
+  }
+
+  // 3. Greenhouse, Lever, Ashby & Generic Job Posting Selectors
   const titleSelectors = [
-    '.job-details-jobs-unified-top-card__job-title',
-    '.jobsearch-JobInfoHeader-title',
     '.app-title',
     '.posting-headline h2',
+    '[data-qa="job-title"]',
+    'h1[class*="job"]',
+    'main h1',
+    'article h1',
     'h1',
   ];
   let title = '';
   for (const sel of titleSelectors) {
     const el = document.querySelector(sel);
     if (el?.textContent?.trim()) {
-      title = el.textContent.trim();
+      title = el.textContent.replace(/\s+/g, ' ').trim();
       break;
     }
   }
 
   const companySelectors = [
-    '.job-details-jobs-unified-top-card__company-name',
-    '[data-company-name="true"]',
     '.company-name',
+    '[data-company-name="true"]',
     '.posting-headline .sort-by-time',
+    '[data-qa="company-name"]',
   ];
   let company = '';
   for (const sel of companySelectors) {
     const el = document.querySelector(sel);
     if (el?.textContent?.trim()) {
-      company = el.textContent.trim();
+      company = el.textContent.replace(/\s+/g, ' ').trim();
+      break;
+    }
+  }
+
+  const descSelectors = [
+    '#content.job-post',
+    '#content',
+    '[data-qa="job-description"]',
+    '.posting-page .content',
+    '[class*="ashby-job-posting-brief-description"]',
+    '[class*="job-description"]',
+    'article',
+    'main',
+  ];
+  let descText = '';
+  for (const sel of descSelectors) {
+    const el = document.querySelector(sel);
+    const extracted = extractCleanElementText(el);
+    if (extracted.length >= 100) {
+      descText = extracted;
       break;
     }
   }
 
   const ctx = extractPageContext();
-  return {
-    title: title || ctx.title,
-    company: company || ctx.domain,
-    text: ctx.cleanedText,
-    url: window.location.href,
-  };
+  const finalText = descText || ctx.cleanedText;
+  return buildJobContext({
+    title,
+    company,
+    text: finalText,
+    url: canonicalUrl,
+    jobId,
+    source: descText ? 'ats-dom' : 'generic-page',
+  });
 }

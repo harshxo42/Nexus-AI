@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** December 1, 2026 — Production Integration Fix & Live AI Functionality Hardening Complete
+**Last Updated:** December 4, 2026 — Final Pre-Release Stabilization, Migration Chain Repair & Release Gate Verification Complete
 
 ---
 
@@ -29,8 +29,10 @@
 | **Phase K** | Production Readiness Gate (Milestone 10B-A) | ✅ Implemented & Verified | 149 passed, 1 skipped · 11/11 Chromium E2E | Real PostgreSQL PostgresSaver connection lifecycle fixed & verified across restarts, production fail-closed guard, complete Job Copilot functional E2E workflow, dual-resume ranking & generation, anti-IDOR isolation, 0 TS errors, clean Vite build |
 | **Phase L** | Production Configuration & Deployment Prep (Milestone 10B-B) | ✅ Implemented & Verified | 140 passed, 16 skipped · 11/11 Chromium E2E | PostgreSQL idempotent double-close safety, genuine OS subprocess restart test, startup configuration validator (`validate_production`), Google OAuth 2.0 PKCE & tokeninfo endpoints, `/ready` readiness probe, multi-stage non-root Dockerfile, extension release packager (`nexus-ai-extension.zip`), cloud deployment & OAuth guides |
 | **Phase M** | Final Regression Fix & Release Gate (Milestone 10B-C + Deployment Prep) | ✅ Implemented & Verified | 161 passed, 1 skipped · 4/4 PostgreSQL · 11/11 Chromium E2E | Multi-part Gemini assembly, `thought: True` exclusion & `MAX_TOKENS` guard, Job Copilot sign-off enforcement, RSA-2048 JWKS Google OAuth + `state`/`nonce` + `identity` permission, PostgreSQL/Redis TLS, `/ready` fix, HTTPS extension guard, `.dockerignore` hardening, Python 3.12 Docker image built |
+| **Phase N** | Final Stabilization, UX Polish & E2E Hardening | ✅ Implemented & Verified | 212 passed, 16 skipped (sandboxed) | Removed global `select-none`, KaTeX/highlight.js rendering, clipboard fallback, SPA Action Space invalidation, LinkedIn split-pane extraction, RAG citation filtering, `NullPool` under pytest |
+| **Phase O** | Release Gate, Migration Chain Repair & Zero-Localhost Build | ✅ Implemented & Verified | **246 passed, 1 skipped** (local) · **9/9 Docker smoke** · **7/7 Postgres** | Opt-in `GEMINI_DIAGNOSTICS_ENABLED`, Gemini error classification, unified `JobContext` + LinkedIn `/jobs/view/` hardening, skill normalization, grounded material validation, Alembic `e1b2c3d4e5f6` + `e831a1f94012` (`uq_job_app_user_url`), JWT-verified `user:{sub}` rate limiting, zero-localhost HTTPS extension ZIP |
 
-**Overall: 161 passed, 1 skipped backend test (162 total; only optional Jev live API test skipped).** 0 failures. Extension build: 0 TypeScript errors, 1604 modules transformed. Vite production build & ZIP packaging (`extension/dist/nexus-ai-extension.zip`) success. Real PostgreSQL 16 + pgvector + Redis 7 healthy in Docker containers; all 4/4 PostgreSQL tests (including genuine OS subprocess restart) passed. Playwright E2E: 11/11 real Chromium browser tests passing (100%). Python 3.12 non-root production Docker image built with `.dockerignore` excluding secrets, `.git`, `.venv`, and caches.
+**Overall (Developer-Verified Locally on Python 3.14.6): 246 passed, 1 skipped (only optional live Jev `TYPESAFE_API_KEY` test skipped), 0 failed in 151.41s.** Real Gemini generation, SSE streaming, and embedding tests passed locally; 7/7 live PostgreSQL migration & `PostgresSaver` restart tests passed; 9/9 isolated Docker runtime smoke-test stages passed (using `ALLOW_MOCK_IN_PRODUCTION=True` for offline smoke verification). **Remaining Unverified Live/External Checks:** live Jev (`TYPESAFE_API_KEY`), live Render cloud Gemini verification, separate authenticated agent API E2E, independent laptop installation + Google OAuth, and Chrome Web Store publication.
 
 ---
 
