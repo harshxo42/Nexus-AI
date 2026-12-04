@@ -181,6 +181,20 @@ def test_context_prompt_injection_blocked():
 
 async def test_rag_index_and_search():
     """RAG indexing and search verify schema and response."""
+    from backend.app.db.models import UserModel
+    from backend.app.db.session import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        user = await db.get(UserModel, "usr_alice01")
+
+        if user is None:
+            db.add(UserModel(
+                id="usr_alice01",
+                email="alice@nexus.local",
+                name="Alice Chen",
+            ))
+            await db.commit()
+
     index_req = IndexPageRequest(
         title="Chrome Manifest V3 Documentation",
         url="https://developer.chrome.com/docs/extensions/mv3/",
