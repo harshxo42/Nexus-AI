@@ -9,6 +9,8 @@ from backend.app.core.rate_limiter import RateLimiterMiddleware
 from backend.app.api.v1.router import api_router
 from backend.app.db.session import init_db, engine as db_engine
 
+# Enable application INFO logs without enabling HTTP client debug logs.
+logging.getLogger("backend.app").setLevel(logging.INFO)
 logger = logging.getLogger(__name__)
 
 @asynccontextmanager
