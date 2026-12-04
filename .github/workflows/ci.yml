@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -6,49 +7,159 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   backend-tests:
     name: Backend Tests (Python)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: nexus_ci
+          POSTGRES_PASSWORD: nexus_ci_password
+          POSTGRES_DB: nexus_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexus_ci -d nexus_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NEXUS_ENV: testing
+      NEXUS_TESTING: "1"
+      AI_PROVIDER: mock
+      DECISION_ENGINE: mock
+      DEBUG: "False"
+      OAUTH_DEV_MODE: "True"
+      GOOGLE_OAUTH_ENABLED: "False"
+      JWT_SECRET: ci-only-test-signing-value-not-for-production
+
+      POSTGRES_HOST: "127.0.0.1"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: nexus_ci
+      POSTGRES_PASSWORD: nexus_ci_password
+      POSTGRES_DB: nexus_ci
+      POSTGRES_SSL_MODE: disable
+      PGCONNECT_TIMEOUT: "10"
+
+      DATABASE_URL: postgresql+asyncpg://nexus_ci:nexus_ci_password@127.0.0.1:5432/nexus_ci
+
+      REDIS_HOST: "127.0.0.1"
+      REDIS_PORT: "6379"
+      REDIS_SSL: "False"
+      REDIS_URL: redis://127.0.0.1:6379
+      RATE_LIMIT_ENABLED: "True"
+
+      GEMINI_DIAGNOSTICS_ENABLED: "False"
+      GEMINI_API_KEY: ""
+      TYPESAFE_API_KEY: ""
+      OPENAI_API_KEY: ""
+
     defaults:
       run:
         working-directory: .
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+          cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install backend dependencies
-        run: pip install -r backend/requirements.txt
+      - name: Set up Node.js for extension E2E
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
 
-      - name: Run backend unit & API tests
-        run: python -m pytest backend/tests -v --tb=short --ignore=backend/tests/test_installed_extension_e2e.py --ignore=backend/tests/test_job_copilot_e2e_extended.py --ignore=backend/tests/test_e2e_playwright.py
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt
+          python -m pip install playwright pytest-playwright
+
+      - name: Verify Python dependencies
+        run: python -m pip check
+
+      - name: Install Chromium and system dependencies
+        run: python -m playwright install --with-deps chromium
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: npm ci
+
+      - name: Build extension for E2E tests
+        working-directory: extension
+        run: npm run build
+
+      - name: Apply database migrations
+        run: python -m alembic upgrade head
         env:
-          AI_PROVIDER: mock
-          DATABASE_URL: sqlite:///./test.db
-          REDIS_URL: redis://localhost:6379
+          DATABASE_URL: postgresql+psycopg://nexus_ci:nexus_ci_password@127.0.0.1:5432/nexus_ci
+
+      - name: Verify migration revision
+        run: python -m alembic current
+        env:
+          DATABASE_URL: postgresql+psycopg://nexus_ci:nexus_ci_password@127.0.0.1:5432/nexus_ci
+
+      - name: Run backend unit, API and browser tests
+        run: |
+          xvfb-run -a python -m pytest backend/tests \
+            -v \
+            -rs \
+            --tb=short \
+            -o faulthandler_timeout=60 \
+            --junitxml=test-results/backend.xml
+
+      - name: Upload backend test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   extension-build:
     name: Extension Build (TypeScript)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
     defaults:
       run:
         working-directory: extension
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
+          cache: npm
           cache-dependency-path: extension/package-lock.json
 
       - name: Install extension dependencies
