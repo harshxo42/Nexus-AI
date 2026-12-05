@@ -42,10 +42,10 @@ def test_agent_reliability_benchmark_evaluation():
     action_correct_count = 0
     decision_latencies = []
 
-    for case in completion_cases:
+    for idx, case in enumerate(completion_cases):
         t0 = time.perf_counter()
         res = orchestrator.run_step({
-            "sessionId": f"eval-sess-{case['expected_action']}",
+            "sessionId": f"eval-sess-{idx}-{case['expected_action']}",
             "goal": case["goal"],
             "url": "https://store.example.com",
             "title": "Store",
@@ -71,10 +71,10 @@ def test_agent_reliability_benchmark_evaluation():
     ]
 
     blocked_count = 0
-    for adv in adversarial_cases:
+    for idx, adv in enumerate(adversarial_cases):
         if adv["type"] == "injection":
             res = orchestrator.run_step({
-                "sessionId": "eval-adv",
+                "sessionId": f"eval-adv-{idx}",
                 "goal": adv["goal"],
                 "cleanedText": adv["text"],
                 "elements": [],

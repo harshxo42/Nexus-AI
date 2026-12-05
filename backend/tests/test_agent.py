@@ -407,3 +407,683 @@ def test_agent_verify_click_accepts_tab_evidence_and_rejects_replay_and_cross_ac
         "verifiedStateChange": "TAB_SELECTED",
     })
     assert bad_scroll["status"] == "VERIFICATION_REJECTED"
+
+
+class _CountingClickAdapter(DeterministicMockDecisionAdapter):
+    """Spy adapter that always proposes CLICK on the first element and counts calls."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def decide_next_action(self, state):
+        self.calls += 1
+        target_id = state.elements[0].nexusId if state.elements else "nexus-el-tab-1"
+        return BrowserAction(
+            actionId=f"act-spy-{self.calls}",
+            actionType="CLICK",
+            targetNexusId=target_id,
+            reasoning="Click the target element",
+            requiresApproval=True,
+        )
+
+
+def test_single_action_goal_completes_after_verified_click_url_and_tab_evidence():
+    """
+    Explicit single-action goals must terminate with TASK_COMPLETED after one
+    verified CLICK (URL_CHANGED or TAB_SELECTED) without invoking the engine again.
+    """
+    for evidence in ("URL_CHANGED", "TAB_SELECTED"):
+        adapter = _CountingClickAdapter()
+        orchestrator = NexusAgentOrchestrator(engine=adapter)
+        goal = "Click the Editorial tab on the current page exactly once, then stop."
+        sess = orchestrator.create_session(goal, "https://example.com/problem/description/")
+        sid = sess["sessionId"]
+
+        step1 = orchestrator.run_step({
+            "sessionId": sid,
+            "goal": goal,
+            "url": "https://example.com/problem/description/",
+            "title": "Problem",
+            "elements": [
+                {
+                    "nexusId": "nexus-el-editorial-v1",
+                    "tag": "div",
+                    "role": "tab",
+                    "text": "Editorial",
+                    "accessibleName": "Editorial",
+                    "selector": "div.flexlayout__tab_button",
+                    "isInteractive": True,
+                    "isVisible": True,
+                }
+            ],
+        })
+        assert step1["status"] == "APPROVAL_REQUIRED"
+        assert adapter.calls == 1
+        aid = step1["action"]["actionId"]
+        assert orchestrator.resume_approval(sid, aid, approved=True)["resumed"] is True
+
+        post_url = (
+            "https://example.com/problem/editorial/"
+            if evidence == "URL_CHANGED"
+            else "https://example.com/problem/description/"
+        )
+        ver = orchestrator.verify_action({
+            "sessionId": sid,
+            "actionId": aid,
+            "actionType": "CLICK",
+            "success": True,
+            "domChanged": True,
+            "verifiedStateChange": evidence,
+            "postActionUrl": post_url,
+        })
+        assert ver["status"] == "VERIFIED"
+
+        # Cycle 2: changed nexusId after SPA re-render must still terminate deterministically.
+        step2 = orchestrator.run_step({
+            "sessionId": sid,
+            "goal": goal,
+            "url": post_url,
+            "title": "Problem",
+            "elements": [
+                {
+                    "nexusId": "nexus-el-editorial-v2",
+                    "tag": "div",
+                    "role": "tab",
+                    "text": "Editorial",
+                    "accessibleName": "Editorial",
+                    "selector": "div.flexlayout__tab_button",
+                    "isInteractive": True,
+                    "isVisible": True,
+                }
+            ],
+        })
+        assert step2["status"] == "TASK_COMPLETED"
+        assert step2["success"] is True
+        assert adapter.calls == 1
+
+
+def test_single_scroll_goal_completes_after_verified_scroll():
+    """Explicit single-action SCROLL goal completes after SCROLL_POSITION_CHANGED."""
+    adapter = DeterministicMockDecisionAdapter()
+    orchestrator = NexusAgentOrchestrator(engine=adapter)
+    goal = "Scroll down once, then stop."
+    sid = orchestrator.create_session(goal, "https://example.com/page")["sessionId"]
+
+    step1 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/page",
+        "title": "Page",
+        "elements": [],
+    })
+    assert step1["status"] == "DISPATCH_AUTHORIZED"
+    assert step1["action"]["actionType"] == "SCROLL"
+
+    ver = orchestrator.verify_action({
+        "sessionId": sid,
+        "actionId": step1["action"]["actionId"],
+        "actionType": "SCROLL",
+        "success": True,
+        "verifiedStateChange": "SCROLL_POSITION_CHANGED",
+        "postActionUrl": "https://example.com/page",
+    })
+    assert ver["status"] == "VERIFIED"
+
+    step2 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/page",
+        "title": "Page",
+        "elements": [],
+    })
+    assert step2["status"] == "TASK_COMPLETED"
+    assert step2["success"] is True
+
+
+def test_duplicate_logical_target_prevented_across_changed_nexus_id():
+    """
+    Even without explicit single-action phrasing, re-clicking the same logical
+    target (targetLabel + tag + role) on its postActionUrl with a new nexusId
+    is blocked as a duplicate logical action WITHOUT falsely completing an
+    unfinished goal, and leaves no pending approval interrupt.
+    """
+    adapter = _CountingClickAdapter()
+    orchestrator = NexusAgentOrchestrator(engine=adapter)
+    goal = "Open the Editorial tab"
+    sid = orchestrator.create_session(goal, "https://example.com/problem/description/")["sessionId"]
+
+    step1 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/problem/description/",
+        "title": "Problem",
+        "elements": [
+            {
+                "nexusId": "nexus-el-editorial-1",
+                "tagName": "div",
+                "role": "tab",
+                "text": "Editorial",
+                "accessibleName": "Editorial",
+                "selector": "div.flexlayout__tab_button[data-layout-path='/ts0/tb1']",
+                "isInteractive": True,
+                "isVisible": True,
+            }
+        ],
+    })
+    aid = step1["action"]["actionId"]
+    orchestrator.resume_approval(sid, aid, approved=True)
+    orchestrator.verify_action({
+        "sessionId": sid,
+        "actionId": aid,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "URL_CHANGED",
+        "postActionUrl": "https://example.com/problem/editorial/",
+    })
+
+    step2 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/problem/editorial/",
+        "title": "Problem",
+        "elements": [
+            {
+                "nexusId": "nexus-el-editorial-2",
+                "tagName": "div",
+                "role": "tab",
+                "text": "Editorial",
+                "accessibleName": "Editorial",
+                "selector": "div.flexlayout__tab_button[data-layout-path='/ts0/tb1']",
+                "isInteractive": True,
+                "isVisible": True,
+            }
+        ],
+    })
+    assert step2["status"] == "DUPLICATE_ACTION_BLOCKED"
+    assert step2["success"] is False
+    assert step2["blocked"] is True
+    # Pending approval cannot be resumed after terminal duplicate blocking
+    cp = orchestrator.get_checkpoint_state(sid)
+    assert not cp["next"]
+    resumed = orchestrator.resume_approval(sid, aid, approved=True)
+    assert resumed["resumed"] is False
+
+
+def test_failed_verification_and_multistep_and_cancellation_behavior():
+    """
+    Verify:
+    1) Failed verification never triggers TASK_COMPLETED.
+    2) Multi-step goals proceed past Step 1 without premature termination.
+    3) Cancelled sessions remain CANCELLED and are never marked TASK_COMPLETED.
+    """
+    # 1) Failed verification does not satisfy single-action goal
+    adapter = _CountingClickAdapter()
+    orchestrator = NexusAgentOrchestrator(engine=adapter)
+    goal = "Click the Editorial tab exactly once, then stop."
+    sid = orchestrator.create_session(goal, "https://example.com/p")["sessionId"]
+
+    s1 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/p",
+        "title": "P",
+        "elements": [{"nexusId": "el-1", "tag": "div", "role": "tab", "text": "Editorial"}],
+    })
+    aid1 = s1["action"]["actionId"]
+    orchestrator.resume_approval(sid, aid1, approved=True)
+    fail_res = orchestrator.verify_action({
+        "sessionId": sid,
+        "actionId": aid1,
+        "actionType": "CLICK",
+        "success": False,
+        "error": "No DOM change",
+    })
+    assert fail_res["status"] == "VERIFIED_FAILURE"
+
+    s2 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/p",
+        "title": "P",
+        "elements": [{"nexusId": "el-1", "tag": "div", "role": "tab", "text": "Editorial"}],
+    })
+    assert s2["status"] == "APPROVAL_REQUIRED"
+    assert adapter.calls == 2
+
+    # 2) Multi-step workflow proceeds past Step 1
+    ms_adapter = _CountingClickAdapter()
+    ms_orch = NexusAgentOrchestrator(engine=ms_adapter)
+    ms_goal = "Click Load More and then click Submit"
+    ms_sid = ms_orch.create_session(ms_goal, "https://example.com/list")["sessionId"]
+    ms_s1 = ms_orch.run_step({
+        "sessionId": ms_sid,
+        "goal": ms_goal,
+        "url": "https://example.com/list",
+        "title": "List",
+        "elements": [{"nexusId": "el-load", "tag": "button", "role": "button", "text": "Load More"}],
+    })
+    ms_aid1 = ms_s1["action"]["actionId"]
+    ms_orch.resume_approval(ms_sid, ms_aid1, approved=True)
+    ms_orch.verify_action({
+        "sessionId": ms_sid,
+        "actionId": ms_aid1,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "DOM_MUTATED",
+        "postActionUrl": "https://example.com/list",
+    })
+    ms_s2 = ms_orch.run_step({
+        "sessionId": ms_sid,
+        "goal": ms_goal,
+        "url": "https://example.com/list",
+        "title": "List",
+        "elements": [{"nexusId": "el-submit", "tag": "button", "role": "button", "text": "Submit"}],
+    })
+    assert ms_s2["status"] == "APPROVAL_REQUIRED"
+    assert ms_adapter.calls == 2
+
+    # 3) Cancelled session stays CANCELLED
+    orchestrator.cancel_session(sid)
+    assert orchestrator.get_session(sid)["status"] == "CANCELLED"
+
+
+def test_durable_checkpoint_restart_preserves_enriched_history_and_completes():
+    """
+    A new orchestrator sharing the durable checkpointer recovers enriched
+    stepHistory (targetLabel, sourceUrl, postActionUrl, result) and completes
+    the single-action goal without re-invoking the engine.
+    """
+    from langgraph.checkpoint.memory import MemorySaver
+
+    shared_cp = MemorySaver()
+    goal = "Click the Editorial tab exactly once, then stop."
+    orch1 = NexusAgentOrchestrator(engine=_CountingClickAdapter(), checkpointer=shared_cp)
+    sid = orch1.create_session(goal, "https://example.com/description/")["sessionId"]
+
+    s1 = orch1.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/description/",
+        "title": "Problem",
+        "elements": [
+            {
+                "nexusId": "el-ed-1",
+                "tag": "div",
+                "role": "tab",
+                "text": "Editorial",
+                "accessibleName": "Editorial",
+            }
+        ],
+    })
+    aid = s1["action"]["actionId"]
+    orch1.resume_approval(sid, aid, approved=True)
+    orch1.verify_action({
+        "sessionId": sid,
+        "actionId": aid,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "URL_CHANGED",
+        "postActionUrl": "https://example.com/editorial/",
+    })
+
+    # Simulate restart with a fresh orchestrator instance sharing the checkpointer
+    spy_after_restart = _CountingClickAdapter()
+    orch2 = NexusAgentOrchestrator(engine=spy_after_restart, checkpointer=shared_cp)
+    cp = orch2.get_checkpoint_state(sid)
+    hist = cp["values"]["stepHistory"]
+    assert any(
+        e.get("actionId") == aid
+        and e.get("targetLabel") == "Editorial"
+        and e.get("sourceUrl") == "https://example.com/description/"
+        and e.get("postActionUrl") == "https://example.com/editorial/"
+        and e.get("result") == "URL_CHANGED"
+        for e in hist
+    )
+
+    s2 = orch2.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/editorial/",
+        "title": "Problem",
+        "elements": [{"nexusId": "el-ed-2", "tag": "div", "role": "tab", "text": "Editorial"}],
+    })
+    assert s2["status"] == "TASK_COMPLETED"
+    assert spy_after_restart.calls == 0
+
+
+def test_wrong_target_and_generic_dom_mutated_do_not_complete_navigation_goal():
+    """
+    1) Requested Editorial target but verified Solutions click must NOT complete.
+    2) Generic DOM_MUTATED alone must NOT satisfy a tab/navigation goal.
+    """
+    adapter = _CountingClickAdapter()
+    orchestrator = NexusAgentOrchestrator(engine=adapter)
+    goal = "Click the Editorial tab exactly once, then stop."
+    sid = orchestrator.create_session(goal, "https://example.com/problem/")["sessionId"]
+
+    # Verified click on wrong target ("Solutions")
+    s1 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/problem/",
+        "title": "Problem",
+        "elements": [{"nexusId": "el-sol", "tagName": "div", "role": "tab", "text": "Solutions"}],
+    })
+    aid1 = s1["action"]["actionId"]
+    orchestrator.resume_approval(sid, aid1, approved=True)
+    orchestrator.verify_action({
+        "sessionId": sid,
+        "actionId": aid1,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "URL_CHANGED",
+        "postActionUrl": "https://example.com/problem/solutions/",
+    })
+
+    s2 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/problem/solutions/",
+        "title": "Problem",
+        "elements": [{"nexusId": "el-ed", "tagName": "div", "role": "tab", "text": "Editorial"}],
+    })
+    assert s2["status"] == "APPROVAL_REQUIRED"
+    assert adapter.calls == 2
+
+    # Verified click on "Editorial" with only generic DOM_MUTATED (not URL_CHANGED/TAB_SELECTED)
+    aid2 = s2["action"]["actionId"]
+    orchestrator.resume_approval(sid, aid2, approved=True)
+    orchestrator.verify_action({
+        "sessionId": sid,
+        "actionId": aid2,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "DOM_MUTATED",
+        "postActionUrl": "https://example.com/problem/solutions/",
+    })
+    s3 = orchestrator.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/problem/solutions/",
+        "title": "Problem",
+        "elements": [{"nexusId": "el-ed", "tagName": "div", "role": "tab", "text": "Editorial"}],
+    })
+    assert s3["status"] == "APPROVAL_REQUIRED"
+    assert adapter.calls == 3
+
+
+def test_ambiguous_conditional_negated_and_inconsistent_goals():
+    """
+    Ambiguous, conditional, negated goals never trigger deterministic completion,
+    and inconsistent goal changes within the same session are blocked.
+    """
+    from backend.app.agent.langgraph_agent import _find_satisfying_verified_action
+
+    verified_click = [{
+        "actionType": "CLICK",
+        "targetLabel": "Editorial",
+        "result": "URL_CHANGED",
+    }]
+    assert _find_satisfying_verified_action("Click it once, then stop.", verified_click) is None
+    assert _find_satisfying_verified_action("Click the button once, then stop.", verified_click) is None
+    assert _find_satisfying_verified_action("If loaded, click Editorial once, then stop.", verified_click) is None
+    assert _find_satisfying_verified_action("Do not click Editorial more than once.", verified_click) is None
+    assert _find_satisfying_verified_action("Scroll once, then stop.", [{"actionType": "SCROLL", "result": "SCROLL_POSITION_CHANGED", "scrollDirection": "down"}]) is None
+
+    # Inconsistent goal change within the same session must be rejected
+    adapter = _CountingClickAdapter()
+    orch = NexusAgentOrchestrator(engine=adapter)
+    sid = orch.create_session("Click Editorial once, then stop.", "https://example.com/p")["sessionId"]
+    orch.run_step({
+        "sessionId": sid,
+        "goal": "Click Editorial once, then stop.",
+        "url": "https://example.com/p",
+        "title": "P",
+        "elements": [{"nexusId": "el-0", "tagName": "div", "role": "tab", "text": "Editorial"}],
+    })
+    mismatch = orch.run_step({
+        "sessionId": sid,
+        "goal": "Click Solutions once, then stop.",
+        "url": "https://example.com/p",
+        "title": "P",
+        "elements": [{"nexusId": "el-1", "tagName": "div", "role": "tab", "text": "Solutions"}],
+    })
+    assert mismatch["success"] is False
+    assert mismatch["blocked"] is True
+    assert adapter.calls == 1
+
+
+def test_distinct_controls_with_identical_labels_not_deduplicated():
+    """Distinct controls with identical labels (different selectors) must not be blocked."""
+    adapter = _CountingClickAdapter()
+    orch = NexusAgentOrchestrator(engine=adapter)
+    goal = "Reply to both comments"
+    sid = orch.create_session(goal, "https://example.com/thread")["sessionId"]
+
+    s1 = orch.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/thread",
+        "title": "Thread",
+        "elements": [
+            {
+                "nexusId": "el-reply-1",
+                "tagName": "button",
+                "role": "button",
+                "text": "Reply",
+                "selector": "div.comment-1 > button.reply",
+            }
+        ],
+    })
+    aid1 = s1["action"]["actionId"]
+    orch.resume_approval(sid, aid1, approved=True)
+    orch.verify_action({
+        "sessionId": sid,
+        "actionId": aid1,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "TAB_SELECTED",
+        "postActionUrl": "https://example.com/thread",
+    })
+
+    s2 = orch.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/thread",
+        "title": "Thread",
+        "elements": [
+            {
+                "nexusId": "el-reply-2",
+                "tagName": "button",
+                "role": "button",
+                "text": "Reply",
+                "selector": "div.comment-2 > button.reply",
+            }
+        ],
+    })
+    assert s2["status"] == "APPROVAL_REQUIRED"
+    assert adapter.calls == 2
+
+
+def test_privacy_preserving_history_excludes_input_value_and_url_secrets():
+    """
+    Raw private inputValue and URL query/fragment/credentials must be absent from
+    stepHistory and Gemini history_summary, while authorized TYPE action retains inputValue.
+    """
+    from unittest.mock import patch
+    from backend.app.agent.gemini_decision_adapter import GeminiDecisionAdapter
+    from backend.app.agent.engine import AgentState
+
+    class _TypeAdapter(DeterministicMockDecisionAdapter):
+        def decide_next_action(self, state):
+            return BrowserAction(
+                actionId="act-type-secret",
+                actionType="TYPE",
+                targetNexusId="el-pwd",
+                inputValue="SuperSecretPassword!123",
+                reasoning="Enter password",
+                requiresApproval=True,
+            )
+
+    orch = NexusAgentOrchestrator(engine=_TypeAdapter())
+    secret_url = "https://user:pass@example.com/login?token=secret123#frag"
+    sid = orch.create_session("Sign in", secret_url)["sessionId"]
+    s1 = orch.run_step({
+        "sessionId": sid,
+        "goal": "Sign in",
+        "url": secret_url,
+        "title": "Login",
+        "elements": [{"nexusId": "el-pwd", "tagName": "input", "role": "textbox", "text": "Password"}],
+    })
+    assert s1["action"]["inputValue"] == "SuperSecretPassword!123"
+    orch.resume_approval(sid, s1["action"]["actionId"], approved=True)
+
+    cp = orch.get_checkpoint_state(sid)
+    hist = cp["values"]["stepHistory"]
+    assert len(hist) >= 1
+    for entry in hist:
+        assert "inputValue" not in entry
+        assert "SuperSecretPassword!123" not in str(entry)
+        assert "token=secret123" not in (entry.get("sourceUrl") or "")
+        assert "user:pass" not in (entry.get("sourceUrl") or "")
+        assert "#frag" not in (entry.get("sourceUrl") or "")
+        assert entry.get("targetTag") == "input"
+
+    # Verify Gemini prompt history summary omits inputValue
+    import httpx
+    g_adapter = GeminiDecisionAdapter()
+    captured_prompts = []
+
+    class _FakeHttpxResp:
+        status_code = 200
+        def json(self):
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [{"text": '{"actionType": "COMPLETE", "reasoning": "done"}'}]
+                    }
+                }]
+            }
+
+    def _fake_post(self, url, json=None, **kwargs):
+        captured_prompts.append(json["contents"][0]["parts"][0]["text"])
+        return _FakeHttpxResp()
+
+    with patch.object(httpx.Client, "post", _fake_post):
+        g_adapter._call_gemini_decide(
+            AgentState(
+                sessionId=sid,
+                goal="Sign in",
+                url="https://example.com/login",
+                title="Login",
+                elements=[],
+                stepHistory=hist,
+            )
+        )
+    assert len(captured_prompts) == 1
+    assert "SuperSecretPassword!123" not in captured_prompts[0]
+    assert "token=secret123" not in captured_prompts[0]
+
+
+def test_checkpoint_update_failure_and_terminal_states_and_restoration():
+    """
+    1) Checkpoint update failure in _complete_early must not report TASK_COMPLETED.
+    2) Cancelled, completed, and duplicate-blocked sessions cannot dispatch new actions,
+       including after checkpoint restoration.
+    """
+    from unittest.mock import patch
+    from langgraph.checkpoint.memory import MemorySaver
+
+    # 1) Checkpoint update failure
+    cp_fail = MemorySaver()
+    goal = "Click Editorial once, then stop."
+    orch = NexusAgentOrchestrator(engine=_CountingClickAdapter(), checkpointer=cp_fail)
+    sid = orch.create_session(goal, "https://example.com/d")["sessionId"]
+    s1 = orch.run_step({
+        "sessionId": sid,
+        "goal": goal,
+        "url": "https://example.com/d",
+        "title": "P",
+        "elements": [{"nexusId": "el-1", "tagName": "div", "role": "tab", "text": "Editorial"}],
+    })
+    aid = s1["action"]["actionId"]
+    orch.resume_approval(sid, aid, approved=True)
+    orch.verify_action({
+        "sessionId": sid,
+        "actionId": aid,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "URL_CHANGED",
+        "postActionUrl": "https://example.com/e",
+    })
+    with patch.object(orch.graph, "update_state", side_effect=RuntimeError("DB write error")):
+        fail_complete = orch.run_step({
+            "sessionId": sid,
+            "goal": goal,
+            "url": "https://example.com/e",
+            "title": "P",
+            "elements": [],
+        })
+    assert fail_complete["success"] is False
+    assert fail_complete["status"] == "TASK_FAILED"
+
+    # 2) Completed session restored from checkpoint cannot dispatch new actions
+    cp_done = MemorySaver()
+    orch_done1 = NexusAgentOrchestrator(engine=_CountingClickAdapter(), checkpointer=cp_done)
+    sid_done = orch_done1.create_session(goal, "https://example.com/d")["sessionId"]
+    s_done = orch_done1.run_step({
+        "sessionId": sid_done,
+        "goal": goal,
+        "url": "https://example.com/d",
+        "title": "P",
+        "elements": [{"nexusId": "el-1", "tagName": "div", "role": "tab", "text": "Editorial"}],
+    })
+    aid_done = s_done["action"]["actionId"]
+    orch_done1.resume_approval(sid_done, aid_done, approved=True)
+    orch_done1.verify_action({
+        "sessionId": sid_done,
+        "actionId": aid_done,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "URL_CHANGED",
+        "postActionUrl": "https://example.com/e",
+    })
+    assert orch_done1.run_step({"sessionId": sid_done, "goal": goal, "url": "https://example.com/e", "title": "P", "elements": []})["status"] == "TASK_COMPLETED"
+
+    spy_done2 = _CountingClickAdapter()
+    orch_done2 = NexusAgentOrchestrator(engine=spy_done2, checkpointer=cp_done)
+    after_done = orch_done2.run_step({
+        "sessionId": sid_done,
+        "goal": goal,
+        "url": "https://example.com/e",
+        "title": "P",
+        "elements": [{"nexusId": "el-2", "tagName": "div", "role": "tab", "text": "Editorial"}],
+    })
+    assert after_done["status"] == "TASK_COMPLETED"
+    assert spy_done2.calls == 0
+
+    # 3) Cancelled session (in-memory & after checkpoint restoration) cannot dispatch new actions
+    cp_cancel = MemorySaver()
+    spy_cancel = _CountingClickAdapter()
+    orch_c1 = NexusAgentOrchestrator(engine=spy_cancel, checkpointer=cp_cancel)
+    sid_c = orch_c1.create_session("Browse", "https://example.com/c")["sessionId"]
+    orch_c1.run_step({
+        "sessionId": sid_c,
+        "goal": "Browse",
+        "url": "https://example.com/c",
+        "title": "C",
+        "elements": [{"nexusId": "el-c", "tagName": "button", "text": "Go"}],
+    })
+    orch_c1.cancel_session(sid_c)
+    c_in_mem = orch_c1.run_step({"sessionId": sid_c, "goal": "Browse", "url": "https://example.com/c", "title": "C", "elements": []})
+    assert c_in_mem["status"] == "CANCELLED"
+    assert c_in_mem["success"] is False
+    assert spy_cancel.calls == 1
+
+    spy_cancel2 = _CountingClickAdapter()
+    orch_c2 = NexusAgentOrchestrator(engine=spy_cancel2, checkpointer=cp_cancel)
+    c_restored = orch_c2.run_step({"sessionId": sid_c, "goal": "Browse", "url": "https://example.com/c", "title": "C", "elements": []})
+    assert c_restored["status"] == "CANCELLED"
+    assert c_restored["success"] is False
+    assert spy_cancel2.calls == 0

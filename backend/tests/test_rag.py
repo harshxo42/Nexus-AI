@@ -293,8 +293,31 @@ async def test_rag_ask_grounded_answer_with_citations():
     """
     Ingest a specific factual passage, ask a targeted question,
     and verify citations ([Source 1]) and evidence attribution.
-    When live network is unavailable, uses mocked LLM response to verify pipeline offline.
+    Uses a test-scoped deterministic provider that grounds its answer in the
+    actual retrieved <untrusted_rag_sources> block so the regression is
+    independent of external Gemini availability and AI_PROVIDER settings.
     """
+    from backend.app.core.llm_provider import LLMResponse
+
+    class _DeterministicGroundedLLM:
+        def chat(self, prompt: str, context: str = "") -> LLMResponse:
+            # Extract only the retrieved sources section to verify real retrieval occurred
+            sources_section = ""
+            if "<untrusted_rag_sources>" in prompt and "</untrusted_rag_sources>" in prompt:
+                sources_section = prompt.split("<untrusted_rag_sources>", 1)[1].split("</untrusted_rag_sources>", 1)[0]
+
+            if "[Source 1:" in sources_section and "O((log N)^3)" in sources_section:
+                return LLMResponse(
+                    content="According to [Source 1], Shor's algorithm finds prime factors in polynomial time O((log N)^3).",
+                    provider="test-grounded-mock",
+                    is_mock=True,
+                )
+            return LLMResponse(
+                content="The saved documents do not contain sufficient evidence to answer this question.",
+                provider="test-grounded-mock",
+                is_mock=True,
+            )
+
     unique_url = "https://quantum.example.edu/shor-algorithm"
     req = IndexPageRequest(
         title="Shor Quantum Factoring Algorithm",
@@ -315,24 +338,13 @@ async def test_rag_ask_grounded_answer_with_citations():
             top_k=2,
             min_similarity=0.1,
         )
-        if not _LIVE:
-            from backend.app.core.llm_provider import LLMResponse
-            mock_resp = LLMResponse(
-                content="According to [Source 1], Shor's algorithm finds prime factors in polynomial time O((log N)^3).",
-                provider="mock",
-                is_mock=True,
-            )
-            with patch("backend.app.api.v1.rag.get_llm_provider") as mock_get_llm:
-                mock_llm = MagicMock()
-                mock_llm.chat.return_value = mock_resp
-                mock_get_llm.return_value = mock_llm
-                ask_res = await ask_saved_memory(ask_req)
-        else:
+        with patch("backend.app.api.v1.rag.get_llm_provider", return_value=_DeterministicGroundedLLM()):
             ask_res = await ask_saved_memory(ask_req)
 
         assert ask_res.sufficient_evidence is True
         assert len(ask_res.sources) >= 1
         assert ask_res.sources[0].url == unique_url
+        assert "[Source 1]" in ask_res.answer
         assert "polynomial" in ask_res.answer.lower() or "shor" in ask_res.answer.lower()
     finally:
         await delete_saved_document(doc_id)

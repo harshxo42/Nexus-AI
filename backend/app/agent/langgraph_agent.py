@@ -13,22 +13,190 @@ Key Capabilities:
 - Idempotency-aware outcome verification and safe recovery
 """
 import os
+import re
 import threading
 import time
 import uuid
 import logging
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
 from backend.app.agent.engine import AgentState, BrowserAction, DecisionEngine, InteractiveElement
 from backend.app.agent.engine_factory import get_decision_engine
-from backend.app.agent.graph import build_nexus_state_graph, AgentGraphState
+from backend.app.agent.graph import (
+    build_nexus_state_graph,
+    AgentGraphState,
+    VERIFIED_SUCCESS_OUTCOMES,
+    _normalize_label,
+    _sanitize_url_for_history,
+    _resolve_target_metadata,
+    _resolve_target_selector,
+    _extract_scroll_direction,
+)
 from backend.app.agent.checkpoint_factory import get_durable_checkpointer
 from backend.app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+TERMINAL_NON_EXECUTABLE_STATUSES = frozenset({
+    "CANCELLED",
+    "TASK_FAILED",
+    "BLOCKED",
+    "DUPLICATE_ACTION_BLOCKED",
+})
+
+_SINGLE_ACTION_MARKER_RE = re.compile(
+    r"\b(exactly\s+once|only\s+once|one\s+time|single\s+action|then\s+stop|and\s+stop|once\s+and\s+stop)\b"
+    r"|\b(click|scroll|press|tap)\b[^.;\n]*\bonce\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL_GOAL_RE = re.compile(
+    r"\b(if|when|unless|until|whenever|after\s+loading|before)\b|\bonce\s+(?:the|it|you|logged|loaded|ready)\b",
+    re.IGNORECASE,
+)
+_NEGATED_GOAL_RE = re.compile(
+    r"\b(do\s+not|don't|never|without|not\s+only|except|avoid)\b",
+    re.IGNORECASE,
+)
+_MULTI_STEP_CONNECTOR_RE = re.compile(
+    r"\b(and\s+then|after\s+that|followed\s+by|next,|also|both|twice|multiple|all\s+of|every|each)\b"
+    r"|\bthen\s+(?!stop\b)[a-z]+"
+    r"|\band\s+(?:click|scroll|type|enter|fill|select|open|navigate|press|submit)\b",
+    re.IGNORECASE,
+)
+_NAV_GOAL_RE = re.compile(
+    r"\b(tab|link|navigate|open|page|url|route)\b",
+    re.IGNORECASE,
+)
+_GENERIC_TARGET_NAMES = frozenset({
+    "", "it", "this", "that", "something", "anything", "one",
+    "button", "tab", "link", "control", "element", "item", "menu", "icon",
+    "a button", "the button", "the tab", "a tab", "the link", "a link",
+})
+_SCROLL_CONTAINER_SCOPE_RE = re.compile(
+    r"\b(container|panel|modal|sidebar|list|table|editor|box|section)\b",
+    re.IGNORECASE,
+)
+
+
+def _infer_requested_action_type(goal: str) -> Optional[str]:
+    lowered = (goal or "").lower()
+    has_click = bool(re.search(r"\b(click|press|tap)\b", lowered))
+    has_scroll = bool(re.search(r"\bscroll\b", lowered))
+    has_type = bool(re.search(r"\b(type|enter|fill|input)\b", lowered))
+    has_select = bool(re.search(r"\b(select|choose)\b", lowered))
+    has_nav = bool(re.search(r"\b(navigate|go\s+to)\b", lowered))
+    matched_types = [
+        name for flag, name in (
+            (has_click, "CLICK"),
+            (has_scroll, "SCROLL"),
+            (has_type, "TYPE"),
+            (has_select, "SELECT"),
+            (has_nav, "NAVIGATE"),
+        ) if flag
+    ]
+    if len(matched_types) == 1:
+        return matched_types[0]
+    return None
+
+
+def _extract_click_target_from_goal(goal: str) -> str:
+    if not goal:
+        return ""
+    quoted = re.findall(r"[\"']([^\"']+)[\"']", goal)
+    if len(quoted) == 1:
+        candidate = _normalize_label(quoted[0])
+        return "" if candidate in _GENERIC_TARGET_NAMES else candidate
+    match = re.search(
+        r"\b(?:click|press|tap)(?:\s+on)?\s+(?:the\s+)?(.+?)"
+        r"(?:\s+(?:tab|button|link|control|element|item|menu|icon)\b"
+        r"|\s+(?:on|in)\s+the\b"
+        r"|\s+(?:exactly\s+once|only\s+once|one\s+time|single\s+action|once\s+and\s+stop|then\s+stop|and\s+stop|once)\b"
+        r"|[,.;]|$)",
+        goal,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    candidate = _normalize_label(match.group(1))
+    if candidate in _GENERIC_TARGET_NAMES:
+        return ""
+    return candidate
+
+
+def _extract_scroll_direction_from_goal(goal: str) -> str:
+    dirs = re.findall(r"\b(down|up|top|bottom|left|right)\b", (goal or "").lower())
+    unique_dirs = set(dirs)
+    if len(unique_dirs) != 1:
+        return ""
+    return next(iter(unique_dirs))
+
+
+def _is_explicit_single_action_goal(goal: str) -> bool:
+    if not goal or not goal.strip():
+        return False
+    if _CONDITIONAL_GOAL_RE.search(goal):
+        return False
+    if _NEGATED_GOAL_RE.search(goal):
+        return False
+    if _MULTI_STEP_CONNECTOR_RE.search(goal):
+        return False
+    if not _SINGLE_ACTION_MARKER_RE.search(goal):
+        return False
+    return _infer_requested_action_type(goal) in ("CLICK", "SCROLL")
+
+
+def _find_satisfying_verified_action(
+    goal: str,
+    step_history: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    if not _is_explicit_single_action_goal(goal) or not step_history:
+        return None
+    expected_type = _infer_requested_action_type(goal)
+    if expected_type == "CLICK":
+        requested_target = _extract_click_target_from_goal(goal)
+        if not requested_target:
+            return None
+        requires_nav_evidence = bool(_NAV_GOAL_RE.search(goal))
+        allowed_outcomes = (
+            {"URL_CHANGED", "TAB_SELECTED", "TAB_PANEL_ACTIVATED"}
+            if requires_nav_evidence
+            else {"URL_CHANGED", "TAB_SELECTED", "TAB_PANEL_ACTIVATED", "DOM_MUTATED"}
+        )
+        for entry in reversed(step_history):
+            if entry.get("actionType") != "CLICK":
+                continue
+            if entry.get("result") not in allowed_outcomes:
+                continue
+            if _normalize_label(entry.get("targetLabel")) != requested_target:
+                continue
+            return entry
+        return None
+
+    if expected_type == "SCROLL":
+        requested_dir = _extract_scroll_direction_from_goal(goal)
+        if not requested_dir:
+            return None
+        wants_container = bool(_SCROLL_CONTAINER_SCOPE_RE.search(goal))
+        wants_page = bool(re.search(r"\bpage\b", goal, re.IGNORECASE)) and not wants_container
+        for entry in reversed(step_history):
+            if entry.get("actionType") != "SCROLL":
+                continue
+            if entry.get("result") != "SCROLL_POSITION_CHANGED":
+                continue
+            if (entry.get("scrollDirection") or "").lower() != requested_dir:
+                continue
+            has_target = bool(entry.get("targetNexusId"))
+            if wants_container and not has_target:
+                continue
+            if wants_page and has_target:
+                continue
+            return entry
+        return None
+
+    return None
 
 
 class NexusAgentOrchestrator:
@@ -73,6 +241,48 @@ class NexusAgentOrchestrator:
             if selected:
                 return get_decision_engine(requested_engine=selected)
         return self.engine
+
+    def _complete_early(
+        self,
+        session_state: AgentState,
+        cfg: Dict[str, Any],
+        reasoning: str,
+        trace: List[Dict[str, Any]],
+        latency_ms: int,
+    ) -> Dict[str, Any]:
+        """Marks session TASK_COMPLETED deterministically and persists checkpoint state."""
+        try:
+            snap = self.graph.get_state(cfg)
+            if not snap or not snap.values:
+                raise RuntimeError("Missing durable checkpoint snapshot for session completion.")
+            self.graph.update_state(cfg, {"status": "TASK_COMPLETED", "success": True})
+        except Exception as exc:
+            logger.error("Failed to persist durable TASK_COMPLETED state: %s", exc)
+            session_state.status = "TASK_FAILED"
+            return {
+                "success": False,
+                "status": "TASK_FAILED",
+                "blocked": True,
+                "error": f"Durable completion persistence failed: {exc}",
+                "reasoning": f"Failed to persist durable completion state: {exc}",
+                "trace": trace,
+                "latency_ms": latency_ms,
+            }
+
+        session_state.status = "TASK_COMPLETED"
+        return {
+            "success": True,
+            "status": "TASK_COMPLETED",
+            "action": {
+                "actionId": f"act-complete-{uuid.uuid4().hex[:8]}",
+                "actionType": "COMPLETE",
+                "reasoning": reasoning,
+                "requiresApproval": False,
+            },
+            "reasoning": reasoning,
+            "trace": trace,
+            "latency_ms": latency_ms,
+        }
 
     def close(self) -> None:
         """Closes underlying checkpointer connection if supported."""
@@ -195,11 +405,70 @@ class NexusAgentOrchestrator:
             if user_id != "anonymous" and session_state.userId == "anonymous":
                 session_state.userId = user_id
 
+        thread_id = self._get_thread_id(session_id, session_state.userId)
+        cfg = {"configurable": {"thread_id": thread_id}}
+
+        if session_state.status == "TASK_COMPLETED":
+            return {
+                "success": True,
+                "status": "TASK_COMPLETED",
+                "action": {
+                    "actionId": f"act-complete-{uuid.uuid4().hex[:8]}",
+                    "actionType": "COMPLETE",
+                    "reasoning": "Session already completed.",
+                    "requiresApproval": False,
+                },
+                "reasoning": "Session already completed.",
+                "trace": [],
+                "latency_ms": int((time.time() - start_time) * 1000),
+            }
+
+        if session_state.status in TERMINAL_NON_EXECUTABLE_STATUSES:
+            return {
+                "success": False,
+                "blocked": True,
+                "status": session_state.status,
+                "reason": f"Session is in terminal state '{session_state.status}' and cannot dispatch new actions.",
+                "trace": [],
+                "latency_ms": int((time.time() - start_time) * 1000),
+            }
+
+        authoritative_goal = (session_state.goal or "").strip() or goal
+        incoming_goal = (raw_state.get("goal") or "").strip()
+        if (
+            (session_state.currentStep > 1 or len(session_state.stepHistory) > 0)
+            and session_state.goal
+            and incoming_goal
+            and _normalize_label(incoming_goal) != _normalize_label(session_state.goal)
+        ):
+            return {
+                "success": False,
+                "blocked": True,
+                "status": "BLOCKED",
+                "reason": "Goal mismatch: session goal cannot be changed after initialization.",
+                "trace": [],
+                "latency_ms": int((time.time() - start_time) * 1000),
+            }
+
+        satisfied_entry = _find_satisfying_verified_action(authoritative_goal, session_state.stepHistory)
+        if satisfied_entry is not None:
+            return self._complete_early(
+                session_state,
+                cfg,
+                reasoning=(
+                    f"Single-action goal already satisfied by verified "
+                    f"{satisfied_entry.get('actionType')} ({satisfied_entry.get('result')}) "
+                    f"on '{satisfied_entry.get('targetLabel') or satisfied_entry.get('targetNexusId')}'."
+                ),
+                trace=[],
+                latency_ms=int((time.time() - start_time) * 1000),
+            )
+
         # Build LangGraph input state (preserve pinned decisionEngine across steps)
         graph_input: AgentGraphState = {
             "sessionId": session_id,
             "userId": session_state.userId,
-            "goal": goal,
+            "goal": authoritative_goal,
             "url": url,
             "title": title,
             "cleanedText": cleaned_text,
@@ -211,9 +480,6 @@ class NexusAgentOrchestrator:
             "isApproved": False,
             "decisionEngine": session_state.decisionEngine,
         }
-
-        thread_id = self._get_thread_id(session_id, session_state.userId)
-        cfg = {"configurable": {"thread_id": thread_id}}
 
         # Invoke LangGraph StateGraph
         result = self.graph.invoke(graph_input, config=cfg)
@@ -228,17 +494,26 @@ class NexusAgentOrchestrator:
             action = interrupt_val.get("action", {}) if isinstance(interrupt_val, dict) else {}
             reason = interrupt_val.get("reason", "Awaiting human approval") if isinstance(interrupt_val, dict) else ""
 
+            target_label, target_tag, target_role = _resolve_target_metadata(raw_elements, action)
             session_state.status = "AWAITING_APPROVAL"
-            session_state.stepHistory.append({
+            history_entry: Dict[str, Any] = {
                 "step": session_state.currentStep,
                 "actionId": action.get("actionId"),
                 "actionType": action.get("actionType"),
                 "result": "PENDING_VERIFICATION",
                 "targetNexusId": action.get("targetNexusId"),
-                "targetSelector": action.get("targetSelector"),
+                "targetSelector": _resolve_target_selector(raw_elements, action),
+                "targetLabel": target_label,
+                "targetTag": target_tag,
+                "targetRole": target_role,
+                "sourceUrl": _sanitize_url_for_history(url),
                 "requiresApproval": True,
                 "timestamp": time.time(),
-            })
+            }
+            scroll_dir = _extract_scroll_direction(action)
+            if scroll_dir:
+                history_entry["scrollDirection"] = scroll_dir
+            session_state.stepHistory.append(history_entry)
             session_state.currentStep += 1
 
             return {
@@ -251,13 +526,19 @@ class NexusAgentOrchestrator:
                 "latency_ms": latency_ms,
             }
 
-        # Check if execution was halted by security policy or prompt injection
+        # Check if execution was halted by security policy, prompt injection, or duplicate guard
         if result.get("blocked"):
-            session_state.status = result.get("status", "BLOCKED")
+            blocked_status = result.get("status", "BLOCKED")
+            session_state.status = blocked_status
+            if blocked_status == "DUPLICATE_ACTION_BLOCKED":
+                self.graph.update_state(
+                    cfg,
+                    {"status": "DUPLICATE_ACTION_BLOCKED", "blocked": True, "success": False},
+                )
             return {
                 "success": False,
                 "blocked": True,
-                "status": result.get("status", "BLOCKED"),
+                "status": blocked_status,
                 "reason": result.get("reason", "Action blocked by security policy."),
                 "trace": trace,
                 "latency_ms": latency_ms,
@@ -288,16 +569,25 @@ class NexusAgentOrchestrator:
             }
 
         # Non-consequential action auto-authorized
-        session_state.stepHistory.append({
+        target_label, target_tag, target_role = _resolve_target_metadata(raw_elements, action)
+        history_entry = {
             "step": session_state.currentStep,
             "actionId": action.get("actionId"),
-                "actionType": action.get("actionType"),
-                "result": "PENDING_VERIFICATION",
+            "actionType": action.get("actionType"),
+            "result": "PENDING_VERIFICATION",
             "targetNexusId": action.get("targetNexusId"),
             "targetSelector": action.get("targetSelector"),
+            "targetLabel": target_label,
+            "targetTag": target_tag,
+            "targetRole": target_role,
+            "sourceUrl": _sanitize_url_for_history(url),
             "requiresApproval": False,
             "timestamp": time.time(),
-        })
+        }
+        scroll_dir = _extract_scroll_direction(action)
+        if scroll_dir:
+            history_entry["scrollDirection"] = scroll_dir
+        session_state.stepHistory.append(history_entry)
         session_state.currentStep += 1
 
         return {
@@ -358,6 +648,16 @@ class NexusAgentOrchestrator:
                     "resumed": False,
                     "error": f"Access denied: Session '{session_id}' belongs to user '{session_state.userId}'",
                 }
+
+        if session_state and session_state.status in ("TASK_COMPLETED", *TERMINAL_NON_EXECUTABLE_STATUSES):
+            return {
+                "sessionId": session_id,
+                "actionId": action_id,
+                "approved": False,
+                "status": session_state.status,
+                "resumed": False,
+                "error": f"Cannot resume session in terminal state '{session_state.status}'.",
+            }
 
         if not session_state:
             return {
@@ -528,6 +828,9 @@ class NexusAgentOrchestrator:
 
             matching_entry["result"] = (
                 "FAILED" if not success or error else state_change
+            )
+            matching_entry["postActionUrl"] = _sanitize_url_for_history(
+                req.get("postActionUrl") or req.get("post_action_url") or ""
             )
 
             self.graph.update_state(

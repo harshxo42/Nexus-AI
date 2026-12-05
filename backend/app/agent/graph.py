@@ -12,7 +12,9 @@ Key Capabilities:
 - Zero remote-code execution enforcement via security policy validation
 - Idempotency-aware recovery and verification
 """
-from typing import TypedDict, List, Dict, Any, Optional
+from typing import TypedDict, List, Dict, Any, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
+import re
 import time
 import logging
 
@@ -27,6 +29,127 @@ from backend.app.core.security import (
     validate_browser_action,
     is_consequential_action,
 )
+
+VERIFIED_SUCCESS_OUTCOMES = frozenset({
+    "DOM_MUTATED",
+    "URL_CHANGED",
+    "TAB_SELECTED",
+    "TAB_PANEL_ACTIVATED",
+    "INPUT_VALUE_CONFIRMED",
+    "SELECT_VALUE_CONFIRMED",
+    "SCROLL_POSITION_CHANGED",
+    "ELEMENT_FOUND",
+})
+
+
+def _normalize_label(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def _sanitize_url_for_history(url: Optional[str]) -> str:
+    """Strips query parameters, fragments, and embedded credentials from URLs before history storage."""
+    if not url or not isinstance(url, str):
+        return ""
+    try:
+        parts = urlsplit(url.strip())
+        if not parts.scheme or not parts.hostname:
+            return parts.path or ""
+        netloc = parts.hostname
+        if parts.port:
+            netloc = f"{netloc}:{parts.port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    except Exception:
+        return ""
+
+
+def _resolve_target_metadata(
+    raw_elements: List[Dict[str, Any]],
+    action: Dict[str, Any],
+) -> Tuple[str, str, str]:
+    target_nexus_id = action.get("targetNexusId")
+    if not target_nexus_id or not raw_elements:
+        return "", "", ""
+    matched = next(
+        (el for el in raw_elements if isinstance(el, dict) and el.get("nexusId") == target_nexus_id),
+        None,
+    )
+    if not matched:
+        return "", "", ""
+    label = (matched.get("text") or matched.get("accessibleName") or "").strip()
+    tag = (matched.get("tagName") or matched.get("tag") or "").strip()
+    role = (matched.get("role") or "").strip()
+    return label, tag, role
+
+
+def _resolve_target_selector(
+    raw_elements: List[Dict[str, Any]],
+    action: Dict[str, Any],
+) -> str:
+    explicit = (action.get("targetSelector") or "").strip()
+    if explicit:
+        return explicit
+    target_nexus_id = action.get("targetNexusId")
+    if not target_nexus_id or not raw_elements:
+        return ""
+    matched = next(
+        (el for el in raw_elements if isinstance(el, dict) and el.get("nexusId") == target_nexus_id),
+        None,
+    )
+    if not matched:
+        return ""
+    return (matched.get("selector") or "").strip()
+
+
+def _extract_scroll_direction(action: Dict[str, Any]) -> str:
+    if action.get("actionType") != "SCROLL":
+        return ""
+    raw_dir = str(action.get("inputValue") or "").strip().lower()
+    if raw_dir in ("down", "up", "top", "bottom", "left", "right"):
+        return raw_dir
+    return ""
+
+
+def _find_duplicate_verified_action(
+    action: Dict[str, Any],
+    raw_elements: List[Dict[str, Any]],
+    current_url: str,
+    step_history: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    action_type = action.get("actionType")
+    if action_type not in ("CLICK", "SELECT", "NAVIGATE"):
+        return None
+    target_label, target_tag, target_role = _resolve_target_metadata(raw_elements, action)
+    label_norm = _normalize_label(target_label)
+    if not label_norm:
+        return None
+    target_selector = _resolve_target_selector(raw_elements, action)
+    sanitized_current_url = _sanitize_url_for_history(current_url)
+    for entry in reversed(step_history):
+        if entry.get("result") not in VERIFIED_SUCCESS_OUTCOMES:
+            continue
+        if entry.get("actionType") != action_type:
+            continue
+        if _normalize_label(entry.get("targetLabel")) != label_norm:
+            continue
+        if target_tag and entry.get("targetTag") and entry.get("targetTag") != target_tag:
+            continue
+        if target_role and entry.get("targetRole") and entry.get("targetRole") != target_role:
+            continue
+        entry_selector = (entry.get("targetSelector") or "").strip()
+        if target_selector and entry_selector and entry_selector != target_selector:
+            continue
+        post_url = entry.get("postActionUrl") or ""
+        source_url = entry.get("sourceUrl") or ""
+        result = entry.get("result")
+        if result == "URL_CHANGED" and post_url and sanitized_current_url == post_url:
+            return entry
+        if result in ("TAB_SELECTED", "TAB_PANEL_ACTIVATED") and (
+            sanitized_current_url == post_url or (not post_url and sanitized_current_url == source_url)
+        ):
+            return entry
+    return None
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +362,31 @@ def build_nexus_state_graph(engine: DecisionEngine, checkpointer: Optional[Any] 
                 "reason": validation_error,
             }
 
+        duplicate_entry = _find_duplicate_verified_action(
+            action,
+            state.get("elements") or [],
+            state.get("url", ""),
+            state.get("stepHistory") or [],
+        )
+        if duplicate_entry is not None:
+            target_label, _, _ = _resolve_target_metadata(state.get("elements") or [], action)
+            dup_reason = (
+                f"Duplicate logical action blocked: '{target_label or action.get('targetNexusId')}' "
+                f"was already verified ({duplicate_entry.get('result')})."
+            )
+            trace.append({
+                "phase": "VALIDATE",
+                "status": "DUPLICATE_BLOCKED",
+                "error": dup_reason,
+            })
+            return {
+                "trace": trace,
+                "status": "DUPLICATE_ACTION_BLOCKED",
+                "blocked": True,
+                "success": False,
+                "reason": dup_reason,
+            }
+
         trace.append({
             "phase": "VALIDATE",
             "status": "PASSED",
@@ -265,17 +413,27 @@ def build_nexus_state_graph(engine: DecisionEngine, checkpointer: Optional[Any] 
             or action.get("impactLevel") in ["medium", "high"]
         )
 
-        # Record action in step history
-        step_history.append({
+        # Record action in step history (privacy-preserving: no raw inputValue, sanitized URL)
+        raw_elements = state.get("elements") or []
+        target_label, target_tag, target_role = _resolve_target_metadata(raw_elements, action)
+        history_entry: Dict[str, Any] = {
             "step": current_step,
             "actionId": action.get("actionId"),
             "result": "PENDING_VERIFICATION",
             "actionType": action.get("actionType"),
             "targetNexusId": action.get("targetNexusId"),
-            "targetSelector": action.get("targetSelector"),
+            "targetSelector": _resolve_target_selector(raw_elements, action),
+            "targetLabel": target_label,
+            "targetTag": target_tag,
+            "targetRole": target_role,
+            "sourceUrl": _sanitize_url_for_history(state.get("url", "")),
             "requiresApproval": requires_gate,
             "timestamp": time.time(),
-        })
+        }
+        scroll_dir = _extract_scroll_direction(action)
+        if scroll_dir:
+            history_entry["scrollDirection"] = scroll_dir
+        step_history.append(history_entry)
 
         # Check if already approved via explicit resume
         if state.get("isApproved") is True:

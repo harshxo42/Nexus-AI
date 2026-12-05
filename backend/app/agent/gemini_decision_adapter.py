@@ -109,7 +109,24 @@ class GeminiDecisionAdapter(DecisionEngine):
 
         history_summary = []
         for h in state.stepHistory[-5:]:
-            history_summary.append(f"Step {h.get('step')}: {h.get('actionType')} on {h.get('targetNexusId')} -> {h.get('result', 'UNVERIFIED')}")
+            target_desc = h.get("targetLabel") or h.get("targetNexusId") or "unknown"
+            meta_parts = []
+            if h.get("targetTag"):
+                meta_parts.append(f"tag={h.get('targetTag')}")
+            if h.get("targetRole"):
+                meta_parts.append(f"role={h.get('targetRole')}")
+            if h.get("targetNexusId"):
+                meta_parts.append(f"id={h.get('targetNexusId')}")
+            if h.get("scrollDirection"):
+                meta_parts.append(f"dir={h.get('scrollDirection')}")
+            if h.get("sourceUrl"):
+                meta_parts.append(f"from={h.get('sourceUrl')}")
+            if h.get("postActionUrl"):
+                meta_parts.append(f"to={h.get('postActionUrl')}")
+            meta_str = f" ({', '.join(meta_parts)})" if meta_parts else ""
+            history_summary.append(
+                f"Step {h.get('step')}: {h.get('actionType')} on '{target_desc}'{meta_str} -> {h.get('result', 'UNVERIFIED')}"
+            )
         history_str = "\n".join(history_summary) if history_summary else "No previous actions in this session."
 
         user_prompt = (
