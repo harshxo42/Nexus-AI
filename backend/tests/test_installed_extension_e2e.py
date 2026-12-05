@@ -9,6 +9,7 @@ Tests the actual built extension bundle (extension/dist) in a real persistent Ch
 5. Verifies end-to-end task execution with approval gate and verification
 """
 import json
+import re
 import time
 import tempfile
 from pathlib import Path
@@ -364,14 +365,54 @@ def test_installed_extension_decision_engine_selector_and_simulated_disclaimer()
             context.close()
 
 
-def _resolve_ext_id(context) -> str:
-    if not context.service_workers:
-        page = context.new_page()
-        page.goto(FIXTURE_URL)
-        time.sleep(1.5)
-    workers = context.service_workers
-    assert len(workers) >= 1, "Extension background service worker was not registered."
-    return workers[0].url.split("/")[2]
+def _is_nexus_service_worker(worker) -> bool:
+    url = getattr(worker, "url", "") or ""
+    return url.startswith("chrome-extension://") and url.endswith("/background.js")
+
+
+def _resolve_ext_id(context, timeout_ms: int = 30000) -> str:
+    """
+    Resolve the Nexus AI MV3 extension ID by waiting event-driven for the
+    background service worker registration (up to timeout_ms).
+    """
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    worker = next((w for w in context.service_workers if _is_nexus_service_worker(w)), None)
+
+    if worker is None:
+        # Ensure at least one page is opened so Chromium initializes extension targets
+        if not context.pages:
+            page = context.new_page()
+            page.goto(FIXTURE_URL)
+
+        while worker is None and time.monotonic() < deadline:
+            worker = next((w for w in context.service_workers if _is_nexus_service_worker(w)), None)
+            if worker is not None:
+                break
+            remaining_ms = max(200, int((deadline - time.monotonic()) * 1000))
+            step_timeout = min(remaining_ms, 5000)
+            try:
+                candidate = context.wait_for_event(
+                    "serviceworker",
+                    predicate=_is_nexus_service_worker,
+                    timeout=step_timeout,
+                )
+                if _is_nexus_service_worker(candidate):
+                    worker = candidate
+                    break
+            except Exception:
+                # Re-check context.service_workers on next iteration in case registration raced
+                pass
+
+    if worker is None:
+        observed = [getattr(w, "url", "<unknown>") for w in context.service_workers]
+        raise AssertionError(
+            f"Extension background service worker (/background.js) was not registered within {timeout_ms}ms. "
+            f"dist_manifest_exists={(DIST_PATH / 'manifest.json').exists()}, observed_workers={observed}"
+        )
+
+    ext_id = worker.url.split("/")[2]
+    assert re.fullmatch(r"[a-p]{32}", ext_id), f"Invalid Chrome extension ID format: {ext_id!r}"
+    return ext_id
 
 
 def test_installed_extension_clipboard_selection_and_code_copy():
