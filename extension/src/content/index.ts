@@ -164,7 +164,94 @@ function indexInteractiveElements(): InteractiveElement[] {
   const elements: InteractiveElement[] = [];
   const selector =
     'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="combobox"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="tab"]';
-  const nodes = Array.from(document.querySelectorAll(selector)) as HTMLElement[];
+  const standardNodes = Array.from(
+    document.querySelectorAll<HTMLElement>(selector)
+  );
+  const standardSet = new Set(standardNodes);
+
+  const customNodes = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      'div, span, li, summary, [tabindex], [onclick], [contenteditable="true"]'
+    )
+  ).filter((node) => {
+    if (standardSet.has(node)) return false;
+    if (node.closest(selector)) return false;
+    if (node.querySelector(selector)) return false;
+
+    if (node.closest(
+      '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]'
+    )) return false;
+
+    if (node.querySelector(
+      'input, textarea, select, [contenteditable="true"]'
+    )) return false;
+
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+
+    const label = (
+      node.getAttribute('aria-label') ||
+      node.getAttribute('title') ||
+      node.innerText ||
+      ''
+    ).replace(/\s+/g, ' ').trim();
+
+    if (!label || label.length > 100) return false;
+
+    const explicitInteraction =
+      node.hasAttribute('onclick') ||
+      node.tabIndex >= 0 ||
+      node.tagName === 'SUMMARY' ||
+      node.isContentEditable;
+
+    const pointerInteraction =
+      style.cursor === 'pointer' &&
+      (!node.parentElement ||
+        window.getComputedStyle(node.parentElement).cursor !== 'pointer');
+
+    return explicitInteraction || pointerInteraction;
+  });
+
+  const nodes = [...standardNodes, ...customNodes];
+
+  // Prefer visible, named controls before applying the catalog limit.
+  const score = (node: HTMLElement): number => {
+    const rect = node.getBoundingClientRect();
+    const inViewport =
+      rect.bottom > 0 && rect.right > 0 &&
+      rect.top < window.innerHeight &&
+      rect.left < window.innerWidth;
+
+    const label = (
+      node.getAttribute('aria-label') ||
+      node.getAttribute('title') ||
+      node.innerText ||
+      node.getAttribute('placeholder') ||
+      ''
+    ).trim();
+
+    let priority = inViewport ? 40 : 0;
+    if (label) priority += 20;
+    if (label.length > 0 && label.length <= 40) priority += 10;
+    if (!standardSet.has(node)) priority += 15;
+    if (node.getAttribute('role') === 'tab') priority += 15;
+    if (node.matches('input, textarea, select')) priority += 10;
+
+    return priority;
+  };
+
+  const priorities = new Map(
+    nodes.map(node => [node, score(node)])
+  );
+
+  nodes.sort((a, b) =>
+    (priorities.get(b) || 0) - (priorities.get(a) || 0)
+  );
 
   const usedIds = new Set<string>();
   for (const node of nodes) {

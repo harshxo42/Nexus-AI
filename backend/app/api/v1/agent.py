@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from backend.app.agent.engine import DecisionEngine
+from backend.app.agent.gemini_decision_adapter import GeminiDecisionUnavailable
 from backend.app.agent.engine_factory import get_decision_engine, build_engine_status
 from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
 from backend.app.core.auth import get_current_user, get_optional_current_user, extract_user_id
@@ -104,6 +105,12 @@ def execute_agent_step(
     user_id = extract_user_id(current_user)
     try:
         return orchestrator.run_step(req.model_dump(), user_id=user_id)
+    except GeminiDecisionUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="AI decision service is temporarily unavailable. Please try again later.",
+            headers={"Retry-After": "30"},
+        ) from None
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 

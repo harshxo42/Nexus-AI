@@ -5,6 +5,7 @@ using Google Gemini 3.5 Flash Lite with automatic mock fallback.
 """
 import json
 import logging
+import random
 import time
 from typing import Optional
 from backend.app.agent.engine import DecisionEngine, AgentState, BrowserAction
@@ -50,6 +51,10 @@ JSON schema:
 }
 """
 
+class GeminiDecisionUnavailable(RuntimeError):
+    """Temporary upstream decision-provider failure."""
+
+
 class GeminiDecisionAdapter(DecisionEngine):
     """
     LLM-driven browser decision engine using Gemini 3.5 Flash Lite.
@@ -76,6 +81,8 @@ class GeminiDecisionAdapter(DecisionEngine):
 
         try:
             return self._call_gemini_decide(state)
+        except GeminiDecisionUnavailable:
+            raise
         except Exception as e:
             if is_prod_strict:
                 logger.error("Gemini decision engine failed in production: %s", str(e))
@@ -129,10 +136,59 @@ class GeminiDecisionAdapter(DecisionEngine):
             },
         }
 
-        with httpx.Client(timeout=20.0) as client:
-            resp = client.post(url, json=payload)
-            if resp.status_code != 200:
-                raise RuntimeError(f"Gemini API returned HTTP {resp.status_code}: {resp.text[:200]}")
+        retryable_statuses = {429, 500, 502, 503, 504}
+        max_attempts = 3
+
+        with httpx.Client(timeout=10.0) as client:
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    resp = client.post(url, json=payload)
+                except (httpx.TimeoutException, httpx.NetworkError):
+                    if attempt == max_attempts:
+                        raise GeminiDecisionUnavailable(
+                            "Gemini decision service is temporarily unavailable."
+                        ) from None
+
+                    delay = (2 ** (attempt - 1)) + random.uniform(0, 0.25)
+                    logger.warning(
+                        "Gemini decision network failure; retry %s/%s",
+                        attempt, max_attempts - 1
+                    )
+                    time.sleep(delay)
+                    continue
+
+                if resp.status_code == 200:
+                    break
+
+                if resp.status_code not in retryable_statuses:
+                    raise RuntimeError(
+                        f"Gemini decision request failed: HTTP {resp.status_code}"
+                    )
+
+                if attempt == max_attempts:
+                    raise GeminiDecisionUnavailable(
+                        "Gemini decision service is temporarily unavailable."
+                    )
+
+                delay = (2 ** (attempt - 1)) + random.uniform(0, 0.25)
+                retry_after = resp.headers.get("Retry-After")
+
+                if retry_after:
+                    try:
+                        requested_delay = max(0.0, float(retry_after))
+                        if requested_delay > 5.0:
+                            raise GeminiDecisionUnavailable(
+                                "Gemini requested a longer retry interval."
+                            )
+                        delay = max(delay, requested_delay)
+                    except ValueError:
+                        pass
+
+                logger.warning(
+                    "Gemini decision HTTP %s; retry %s/%s",
+                    resp.status_code, attempt, max_attempts - 1
+                )
+                time.sleep(delay)
 
             data = resp.json()
             candidates = data.get("candidates", [])
