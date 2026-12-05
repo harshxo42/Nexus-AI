@@ -74,6 +74,13 @@ async def init_db() -> None:
                     await conn.exec_driver_sql(f"ALTER TABLE {table_name} ADD COLUMN user_id VARCHAR(128)")
                 except Exception:
                     pass
+            try:
+                await conn.exec_driver_sql(
+                    "ALTER TABLE nexus_job_applications ADD COLUMN is_duplicate BOOLEAN NOT NULL DEFAULT 0"
+                )
+            except Exception as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
     logger.info(f"[Nexus AI] Database initialized successfully on {DATABASE_URL.split('@')[-1] if '@' in DATABASE_URL else DATABASE_URL}")
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

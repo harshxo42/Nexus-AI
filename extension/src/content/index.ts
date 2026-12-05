@@ -169,14 +169,32 @@ function indexInteractiveElements(): InteractiveElement[] {
   );
   const standardSet = new Set(standardNodes);
 
-  const customNodes = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      'div, span, li, summary, [tabindex], [onclick], [contenteditable="true"]'
+  const getControlLabel = (el: HTMLElement): string =>
+    (
+      el.getAttribute('aria-label') ||
+      el.getAttribute('title') ||
+      el.getAttribute('placeholder') ||
+      el.innerText ||
+      el.getAttribute('value') ||
+      ''
     )
-  ).filter((node) => {
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const hasNavigationTabSemantics = (el: HTMLElement): boolean => {
+    const cls = typeof el.className === 'string' ? el.className : '';
+    return (
+      el.getAttribute('role') === 'tab' ||
+      el.hasAttribute('aria-selected') ||
+      el.hasAttribute('aria-controls') ||
+      el.hasAttribute('data-layout-path') ||
+      /(?:^|[\s_-])tab(?:[\s_-]|$)|tab_button/i.test(cls)
+    );
+  };
+
+  const isCustomCandidate = (node: HTMLElement): boolean => {
     if (standardSet.has(node)) return false;
     if (node.closest(selector)) return false;
-    if (node.querySelector(selector)) return false;
 
     if (node.closest(
       '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]'
@@ -186,22 +204,20 @@ function indexInteractiveElements(): InteractiveElement[] {
       'input, textarea, select, [contenteditable="true"]'
     )) return false;
 
+    // Exclude containers wrapping multiple standard interactive controls
+    if (node.querySelectorAll(selector).length >= 2) return false;
+
     const rect = node.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return false;
 
     const style = window.getComputedStyle(node);
-    if (style.display === 'none' || style.visibility === 'hidden') {
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      parseFloat(style.opacity || '1') <= 0.05
+    ) {
       return false;
     }
-
-    const label = (
-      node.getAttribute('aria-label') ||
-      node.getAttribute('title') ||
-      node.innerText ||
-      ''
-    ).replace(/\s+/g, ' ').trim();
-
-    if (!label || label.length > 100) return false;
 
     const explicitInteraction =
       node.hasAttribute('onclick') ||
@@ -209,17 +225,87 @@ function indexInteractiveElements(): InteractiveElement[] {
       node.tagName === 'SUMMARY' ||
       node.isContentEditable;
 
-    const pointerInteraction =
-      style.cursor === 'pointer' &&
-      (!node.parentElement ||
-        window.getComputedStyle(node.parentElement).cursor !== 'pointer');
+    const pointerInteraction = style.cursor === 'pointer';
+    if (!explicitInteraction && !pointerInteraction) return false;
 
-    return explicitInteraction || pointerInteraction;
-  });
+    // Reject large layout wrappers so arbitrary containers are never indexed,
+    // while allowing single-line block clickable controls (height <= 90)
+    if (rect.height > 180 || (rect.width > 700 && rect.height > 90)) {
+      if (node.tagName !== 'SUMMARY' && !node.isContentEditable) return false;
+    }
+
+    const label = getControlLabel(node);
+    if (!label || label.length > 100) return false;
+
+    // Reject bar/list containers that wrap 2+ distinct clickable descendant controls
+    const childControls = Array.from(
+      node.querySelectorAll<HTMLElement>(
+        '[onclick], [tabindex], [data-layout-path], [role="tab"], [style*="cursor"], div, span, li'
+      )
+    ).filter((child) => {
+      if (child === node) return false;
+      const cRect = child.getBoundingClientRect();
+      if (cRect.width <= 0 || cRect.height <= 0 || cRect.width > 450 || cRect.height > 140) {
+        return false;
+      }
+      const cStyle = window.getComputedStyle(child);
+      const cInteractive =
+        child.hasAttribute('onclick') ||
+        child.tabIndex >= 0 ||
+        hasNavigationTabSemantics(child) ||
+        cStyle.cursor === 'pointer';
+      if (!cInteractive) return false;
+      const cLabel = getControlLabel(child);
+      return Boolean(cLabel && cLabel.length <= 80 && cLabel !== label);
+    });
+
+    if (childControls.length >= 2) return false;
+
+    // If an unstyled wrapper wraps a single semantic child with the same label, prefer the semantic child
+    if (
+      !explicitInteraction &&
+      !hasNavigationTabSemantics(node) &&
+      node.children.length === 1
+    ) {
+      const onlyChild = node.children[0] as HTMLElement;
+      if (hasNavigationTabSemantics(onlyChild) || onlyChild.hasAttribute('onclick') || onlyChild.tabIndex >= 0) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const rawCustomNodes = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      'div, span, li, summary, [tabindex], [onclick], [contenteditable="true"], [data-layout-path]'
+    )
+  ).filter(isCustomCandidate);
+
+  // Top-down deduplication: keep outermost accepted custom control and skip its descendants
+  const customNodes: HTMLElement[] = [];
+  const acceptedCustomSet = new Set<HTMLElement>();
+  for (const node of rawCustomNodes) {
+    let hasAcceptedAncestor = false;
+    let parent = node.parentElement;
+    while (parent) {
+      if (acceptedCustomSet.has(parent) || standardSet.has(parent)) {
+        hasAcceptedAncestor = true;
+        break;
+      }
+      parent = parent.parentElement;
+    }
+    if (hasAcceptedAncestor) continue;
+    acceptedCustomSet.add(node);
+    customNodes.push(node);
+  }
 
   const nodes = [...standardNodes, ...customNodes];
 
-  // Prefer visible, named controls before applying the catalog limit.
+  // Track repetitive labels (e.g., many discussion Reply/Upvote buttons) so they don't crowd out primary nav
+  const labelOccurrences = new Map<string, number>();
+
+  // Prefer visible, named navigation & primary controls before applying the 75-element catalog limit.
   const score = (node: HTMLElement): number => {
     const rect = node.getBoundingClientRect();
     const inViewport =
@@ -227,20 +313,21 @@ function indexInteractiveElements(): InteractiveElement[] {
       rect.top < window.innerHeight &&
       rect.left < window.innerWidth;
 
-    const label = (
-      node.getAttribute('aria-label') ||
-      node.getAttribute('title') ||
-      node.innerText ||
-      node.getAttribute('placeholder') ||
-      ''
-    ).trim();
+    const label = getControlLabel(node);
+    const normLabel = label.toLowerCase();
+    const seenCount = (labelOccurrences.get(normLabel) || 0) + 1;
+    if (normLabel) labelOccurrences.set(normLabel, seenCount);
 
     let priority = inViewport ? 40 : 0;
     if (label) priority += 20;
     if (label.length > 0 && label.length <= 40) priority += 10;
-    if (!standardSet.has(node)) priority += 15;
-    if (node.getAttribute('role') === 'tab') priority += 15;
+    if (!standardSet.has(node)) priority += 10;
+    if (hasNavigationTabSemantics(node)) priority += 35;
+    if (node.closest('nav, header, [role="tablist"], [role="navigation"], [role="toolbar"]')) {
+      priority += 15;
+    }
     if (node.matches('input, textarea, select')) priority += 10;
+    if (normLabel && seenCount > 2) priority -= 30;
 
     return priority;
   };
@@ -390,6 +477,76 @@ function computeSelector(el: HTMLElement): string {
   return `${tagName}${classes}`;
 }
 
+function isNavigationTabElement(el: HTMLElement): boolean {
+  const cls = typeof el.className === 'string' ? el.className : '';
+  return (
+    el.getAttribute('role') === 'tab' ||
+    el.hasAttribute('aria-selected') ||
+    el.hasAttribute('aria-controls') ||
+    el.hasAttribute('data-layout-path') ||
+    /(?:^|[\s_-])tab(?:[\s_-]|$)|tab_button/i.test(cls)
+  );
+}
+
+function isTabSelected(el: HTMLElement): boolean {
+  if (el.getAttribute('aria-selected') === 'true') return true;
+  const cls = typeof el.className === 'string' ? el.className : '';
+  if (/(?:^|[\s_-])(?:selected|active)(?:[\s_-]|$)|--selected/i.test(cls) && !/--unselected/i.test(cls)) {
+    return true;
+  }
+  return false;
+}
+
+function dispatchSinglePointerClick(el: HTMLElement, isNativeControl: boolean, checkStateChanged: () => boolean): void {
+  const rect = el.getBoundingClientRect();
+  const clientX = Math.round(rect.left + rect.width / 2);
+  const clientY = Math.round(rect.top + rect.height / 2);
+
+  const pointerSupported = typeof PointerEvent !== 'undefined';
+  const baseMouseInit: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    clientX,
+    clientY,
+    button: 0,
+  };
+
+  if (pointerSupported) {
+    el.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        ...baseMouseInit,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+      })
+    );
+  }
+  el.dispatchEvent(new MouseEvent('mousedown', { ...baseMouseInit, buttons: 1 }));
+
+  if (pointerSupported) {
+    el.dispatchEvent(
+      new PointerEvent('pointerup', {
+        ...baseMouseInit,
+        buttons: 0,
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+      })
+    );
+  }
+  el.dispatchEvent(new MouseEvent('mouseup', { ...baseMouseInit, buttons: 0 }));
+
+  // Native controls (<button>, <a href>, <input>, <summary>) require .click() for default browser behavior.
+  // Custom non-native controls skip .click() if mousedown/pointerdown already produced a state change,
+  // preventing duplicate logical activation.
+  if (isNativeControl || !checkStateChanged()) {
+    el.click();
+  }
+}
+
 // Action execution engine
 async function executeAction(action: BrowserActionIntent): Promise<ActionVerificationResult> {
   const startTime = performance.now();
@@ -439,8 +596,64 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         observer.takeRecords();
         domChanged = false;
 
-        targetElement.click();
-        await new Promise((r) => setTimeout(r, 250));
+        const isPanelHidden = (el: HTMLElement): boolean => {
+          const panelStyle = window.getComputedStyle(el);
+          return (
+            el.hasAttribute('hidden') ||
+            el.getAttribute('aria-hidden') === 'true' ||
+            panelStyle.display === 'none' ||
+            panelStyle.visibility === 'hidden'
+          );
+        };
+
+        const isTabTarget = isNavigationTabElement(targetElement);
+        const wasSelected = isTabTarget ? isTabSelected(targetElement) : false;
+        const controlsId = isTabTarget ? targetElement.getAttribute('aria-controls') : null;
+        const initialPanelEl = controlsId ? document.getElementById(controlsId) : null;
+        const wasPanelHidden = initialPanelEl ? isPanelHidden(initialPanelEl) : false;
+
+        const isNativeControl = targetElement.matches(
+          'button, a[href], input, select, textarea, summary, label'
+        );
+
+        const isTargetSelectedTransition = (): boolean =>
+          !wasSelected && Boolean(targetElement && targetElement.isConnected && isTabSelected(targetElement));
+
+        const isAssociatedPanelActivated = (): boolean => {
+          if (!controlsId || !wasPanelHidden) return false;
+          const currentPanel = document.getElementById(controlsId);
+          return Boolean(currentPanel && currentPanel.isConnected && !isPanelHidden(currentPanel));
+        };
+
+        const hasTabOutcome = (): boolean =>
+          window.location.href !== initialUrl || isTargetSelectedTransition() || isAssociatedPanelActivated();
+
+        dispatchSinglePointerClick(
+          targetElement,
+          isNativeControl,
+          () => window.location.href !== initialUrl || (isTabTarget && (isTargetSelectedTransition() || isAssociatedPanelActivated()))
+        );
+
+        if (isTabTarget) {
+          // Poll boundedly (up to 800ms) for delayed React/FlexLayout state updates
+          const waitEnd = performance.now() + 800;
+          while (performance.now() < waitEnd) {
+            if (hasTabOutcome()) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+
+          if (window.location.href !== initialUrl) {
+            outcomeEvidence = 'URL_CHANGED';
+          } else if (isTargetSelectedTransition()) {
+            outcomeEvidence = 'TAB_SELECTED';
+          } else if (isAssociatedPanelActivated()) {
+            outcomeEvidence = 'TAB_PANEL_ACTIVATED';
+          } else {
+            throw new Error('No observable tab navigation outcome was confirmed.');
+          }
+        } else {
+          await new Promise((r) => setTimeout(r, 250));
+        }
         break;
       }
 

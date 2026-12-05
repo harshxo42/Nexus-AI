@@ -313,3 +313,97 @@ def test_agent_cancellation():
 
     info = orchestrator.get_session(sess_id)
     assert info["status"] == "CANCELLED"
+
+
+def test_agent_verify_click_accepts_tab_evidence_and_rejects_replay_and_cross_action():
+    """
+    Verify authorized CLICK actions accept TAB_SELECTED and TAB_PANEL_ACTIVATED,
+    persist in durable checkpoint history, reject sequential replay, and reject
+    tab evidence when supplied for non-CLICK actions (e.g., SCROLL).
+    """
+    orchestrator = NexusAgentOrchestrator(engine=DeterministicMockDecisionAdapter())
+
+    def prepare_authorized_click():
+        sess = orchestrator.create_session("Click Editorial tab", "https://example.com/problem")
+        sid = sess["sessionId"]
+        step = orchestrator.run_step({
+            "sessionId": sid,
+            "goal": "Click Editorial tab",
+            "url": "https://example.com/problem",
+            "title": "Problem",
+            "elements": [
+                {
+                    "nexusId": "nexus-el-tab-1",
+                    "tagName": "div",
+                    "role": "tab",
+                    "text": "Editorial",
+                    "accessibleName": "Editorial",
+                    "selector": "div.flexlayout__tab_button",
+                    "isInteractive": True,
+                    "isVisible": True,
+                    "attributes": {},
+                }
+            ],
+        })
+        assert step["status"] == "APPROVAL_REQUIRED"
+        aid = step["action"]["actionId"]
+        resumed = orchestrator.resume_approval(sid, aid, approved=True)
+        assert resumed["resumed"] is True
+        return sid, aid
+
+    for evidence_val in ("TAB_SELECTED", "TAB_PANEL_ACTIVATED"):
+        sid, aid = prepare_authorized_click()
+        report = {
+            "sessionId": sid,
+            "actionId": aid,
+            "actionType": "CLICK",
+            "success": True,
+            "domChanged": True,
+            "verifiedStateChange": evidence_val,
+        }
+        res = orchestrator.verify_action(report)
+        assert res["success"] is True, res
+        assert res["status"] == "VERIFIED"
+        assert res["postActionState"] == evidence_val
+
+        # Persisted in durable checkpoint
+        cp = orchestrator.get_checkpoint_state(sid)
+        assert any(
+            e.get("actionId") == aid and e.get("result") == evidence_val
+            for e in cp["values"]["stepHistory"]
+        )
+
+        # Sequential replay must be rejected
+        replay = orchestrator.verify_action(report)
+        assert replay["status"] == "VERIFICATION_REJECTED"
+
+    # Unsupported evidence on CLICK remains rejected
+    sid_bad, aid_bad = prepare_authorized_click()
+    bad_ev = orchestrator.verify_action({
+        "sessionId": sid_bad,
+        "actionId": aid_bad,
+        "actionType": "CLICK",
+        "success": True,
+        "verifiedStateChange": "SCROLL_POSITION_CHANGED",
+    })
+    assert bad_ev["status"] == "VERIFICATION_REJECTED"
+
+    # TAB_SELECTED must remain rejected for non-CLICK actions (e.g., SCROLL)
+    scroll_sess = orchestrator.create_session("Scroll page down", "https://example.com/problem")
+    scroll_sid = scroll_sess["sessionId"]
+    scroll_step = orchestrator.run_step({
+        "sessionId": scroll_sid,
+        "goal": "Scroll down the page",
+        "url": "https://example.com/problem",
+        "title": "Problem",
+        "elements": [],
+    })
+    scroll_aid = scroll_step["action"]["actionId"]
+    bad_scroll = orchestrator.verify_action({
+        "sessionId": scroll_sid,
+        "actionId": scroll_aid,
+        "actionType": "SCROLL",
+        "success": True,
+        "verifiedStateChange": "TAB_SELECTED",
+    })
+    assert bad_scroll["status"] == "VERIFICATION_REJECTED"

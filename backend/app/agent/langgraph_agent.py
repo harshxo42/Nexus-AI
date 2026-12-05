@@ -515,7 +515,7 @@ class NexusAgentOrchestrator:
                 return reject_verification("Action has already been verified.")
 
             evidence = {
-                "CLICK": {"DOM_MUTATED", "URL_CHANGED"},
+                "CLICK": {"DOM_MUTATED", "URL_CHANGED", "TAB_SELECTED", "TAB_PANEL_ACTIVATED"},
                 "TYPE": {"INPUT_VALUE_CONFIRMED"},
                 "SELECT": {"SELECT_VALUE_CONFIRMED"},
                 "SCROLL": {"SCROLL_POSITION_CHANGED"},
