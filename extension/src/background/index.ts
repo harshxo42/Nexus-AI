@@ -184,10 +184,45 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
         return;
       }
 
+      if (message.type === 'EXECUTE_BROWSER_ACTION') {
+        const action = message.payload;
+
+        if (
+          action.observedTabId !== activeTab.id ||
+          action.observedUrl !== activeTab.url
+        ) {
+          sendResponse({
+            type: 'BROWSER_ACTION_RESULT',
+            requestId: message.requestId,
+            payload: {
+              actionId: action.actionId,
+              actionType: action.actionType,
+              success: false,
+              executionTimeMs: 0,
+              domChanged: false,
+              postActionUrl: activeTab.url || '',
+              verifiedStateChange: 'STALE_TAB',
+              error: 'Active tab changed after observation. Action blocked.',
+            },
+          });
+          return;
+        }
+      }
+
       await ensureContentScriptInjected(activeTab.id);
 
       try {
-        const response = await chrome.tabs.sendMessage(activeTab.id, message);
+        const response = await chrome.tabs.sendMessage(
+          activeTab.id, message, { frameId: 0 }
+        );
+
+        if (
+          message.type === 'INDEX_PAGE_ELEMENTS' &&
+          response?.payload
+        ) {
+          response.payload.tabId = activeTab.id;
+        }
+
         sendResponse(response);
       } catch (err) {
         console.error('[Nexus AI] Error communicating with content script:', err);

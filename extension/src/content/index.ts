@@ -163,10 +163,10 @@ function extractPageContext(): PageContext {
 function indexInteractiveElements(): InteractiveElement[] {
   const elements: InteractiveElement[] = [];
   const selector =
-    'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="combobox"], [role="menuitem"], [role="checkbox"], [role="radio"]';
+    'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="combobox"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="tab"]';
   const nodes = Array.from(document.querySelectorAll(selector)) as HTMLElement[];
 
-  let index = 0;
+  const usedIds = new Set<string>();
   for (const node of nodes) {
     // Skip invisible elements
     const rect = node.getBoundingClientRect();
@@ -222,12 +222,11 @@ function indexInteractiveElements(): InteractiveElement[] {
 
     // Reuse existing data-nexus-id if present to keep identity stable across re-scans
     let nexusId = node.getAttribute('data-nexus-id');
-    if (!nexusId) {
-      nexusId = `nexus-el-${index++}`;
+    if (!nexusId || usedIds.has(nexusId)) {
+      nexusId = `nexus-el-${generateSecureId()}`;
       node.setAttribute('data-nexus-id', nexusId);
-    } else {
-      index++;
     }
+    usedIds.add(nexusId);
 
     const tagName = node.tagName.toLowerCase();
     const role = node.getAttribute('role') || undefined;
@@ -311,13 +310,17 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
   let targetElement: HTMLElement | null = null;
 
   if (action.targetNexusId) {
-    targetElement = document.querySelector(`[data-nexus-id="${action.targetNexusId}"]`) as HTMLElement;
+    const matches = document.querySelectorAll<HTMLElement>(
+      `[data-nexus-id="${CSS.escape(action.targetNexusId)}"]`
+    );
+    targetElement = matches.length === 1 ? matches[0] : null;
   }
-  if (!targetElement && action.targetSelector) {
+  if (!action.targetNexusId && action.targetSelector) {
     targetElement = document.querySelector(action.targetSelector) as HTMLElement;
   }
 
   let domChanged = false;
+  let outcomeEvidence: string | undefined;
   const observer = new MutationObserver(() => {
     domChanged = true;
   });
@@ -336,17 +339,21 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         targetElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
         await new Promise((r) => setTimeout(r, 150));
 
-        // Highlight briefly for user visibility
-        highlightElement(targetElement, true);
-        await new Promise((r) => setTimeout(r, 150));
+        if (
+          !targetElement.isConnected ||
+          targetElement.hasAttribute('disabled') ||
+          targetElement.getAttribute('aria-disabled') === 'true' ||
+          window.location.href !== initialUrl
+        ) {
+          throw new Error('Click target became stale or disabled.');
+        }
 
-        // Dispatch synthetic events mimicking real user click
-        targetElement.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        targetElement.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        // Ignore mutations caused by scrolling before the click.
+        observer.takeRecords();
+        domChanged = false;
+
         targetElement.click();
-
         await new Promise((r) => setTimeout(r, 250));
-        highlightElement(targetElement, false);
         break;
       }
 
@@ -370,7 +377,14 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         targetElement.dispatchEvent(new Event('input', { bubbles: true }));
         targetElement.dispatchEvent(new Event('change', { bubbles: true }));
         targetElement.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-        domChanged = true;
+
+        await new Promise((r) => setTimeout(r, 250));
+
+        if (!targetElement.isConnected || targetElement.value !== valueToType) {
+          throw new Error('Typed value could not be verified.');
+        }
+
+        outcomeEvidence = 'INPUT_VALUE_CONFIRMED';
         break;
       }
 
@@ -392,33 +406,102 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
             break;
           }
         }
-        if (!matched && targetElement.options.length > 0) {
-          targetElement.value = valueToSelect;
+        if (!matched) {
+          throw new Error('Requested dropdown option was not found.');
         }
+
+        const expectedValue = targetElement.value;
 
         targetElement.dispatchEvent(new Event('input', { bubbles: true }));
         targetElement.dispatchEvent(new Event('change', { bubbles: true }));
-        domChanged = true;
+
+        await new Promise((r) => setTimeout(r, 250));
+
+        if (!targetElement.isConnected || targetElement.value !== expectedValue) {
+          throw new Error('Dropdown selection could not be verified.');
+        }
+
+        outcomeEvidence = 'SELECT_VALUE_CONFIRMED';
         break;
       }
 
       case 'SCROLL': {
         const direction = (action.inputValue || 'down').toLowerCase();
-        const distance = 400;
-        if (targetElement) {
-          targetElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        } else if (direction === 'top') {
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        } else if (direction === 'bottom') {
-          window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
-        } else if (direction === 'up') {
-          window.scrollBy({ top: -distance, behavior: 'smooth' });
-        } else {
-          window.scrollBy({ top: distance, behavior: 'smooth' });
+        if (!['up', 'down', 'top', 'bottom'].includes(direction)) {
+          throw new Error('Unsupported scroll direction.');
         }
+
+        const root = document.scrollingElement as HTMLElement | null;
+        const upwards = direction === 'up' || direction === 'top';
+
+        const canScroll = (el: HTMLElement) =>
+          el.clientHeight > 0 &&
+          el.scrollHeight > el.clientHeight + 2 &&
+          (upwards
+            ? el.scrollTop > 1
+            : el.scrollTop < el.scrollHeight - el.clientHeight - 1);
+
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>('body *')
+        ).filter((el) => {
+          const style = getComputedStyle(el);
+          const rect = el.getBoundingClientRect();
+          return /^(auto|scroll|overlay)$/.test(style.overflowY) &&
+            rect.width > 0 && rect.height > 0 &&
+            rect.bottom > 0 && rect.top < window.innerHeight &&
+            rect.right > 0 && rect.left < window.innerWidth &&
+            canScroll(el);
+        });
+
+        candidates.sort((a, b) =>
+          b.clientWidth * b.clientHeight -
+          a.clientWidth * a.clientHeight
+        );
+
+        let scroller: HTMLElement | null = null;
+        let ancestor = targetElement;
+
+        while (ancestor) {
+          if (canScroll(ancestor) &&
+              /^(auto|scroll|overlay)$/.test(getComputedStyle(ancestor).overflowY)) {
+            scroller = ancestor;
+            break;
+          }
+          ancestor = ancestor.parentElement;
+        }
+
+        scroller = scroller ||
+          (root && canScroll(root) ? root : candidates[0]) ||
+          null;
+
+        if (!scroller) {
+          throw new Error('No scrollable area can move in the requested direction.');
+        }
+
+        const before = scroller.scrollTop;
+        const distance = 400;
+        const nextTop = direction === 'top' ? 0 :
+          direction === 'bottom' ? scroller.scrollHeight :
+          before + (upwards ? -distance : distance);
+
+        scroller.scrollTo({ top: nextTop, behavior: 'instant' });
         await new Promise((r) => setTimeout(r, 250));
-        domChanged = true;
-        break;
+
+        if (Math.abs(scroller.scrollTop - before) < 1) {
+          throw new Error('Scroll position did not change.');
+        }
+
+        observer.disconnect();
+
+        return {
+          actionId: action.actionId,
+          actionType: action.actionType,
+          success: true,
+          executionTimeMs: Math.round(performance.now() - startTime),
+          domChanged: false,
+          postActionUrl: window.location.href,
+          verifiedStateChange: 'SCROLL_POSITION_CHANGED',
+        };
       }
 
       case 'WAIT_FOR_ELEMENT': {
@@ -446,7 +529,7 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
         if (!found) {
           throw new Error(`Timeout after ${timeout}ms waiting for element: ${selectorToWait || action.inputValue}`);
         }
-        domChanged = true;
+        outcomeEvidence = 'ELEMENT_FOUND';
         break;
       }
 
@@ -476,11 +559,16 @@ async function executeAction(action: BrowserActionIntent): Promise<ActionVerific
 
     const executionTimeMs = Math.round(performance.now() - startTime);
     const verifiedStateChange =
-      window.location.href !== initialUrl
+      outcomeEvidence ||
+      (window.location.href !== initialUrl
         ? 'URL_CHANGED'
         : domChanged
         ? 'DOM_MUTATED'
-        : 'STATE_STATIC';
+        : 'STATE_STATIC');
+
+    if (verifiedStateChange === 'STATE_STATIC') {
+      throw new Error('No observable action outcome was confirmed.');
+    }
 
     return {
       actionId: action.actionId,
@@ -539,6 +627,16 @@ window.addEventListener('popstate', notifyIfUrlChanged);
 window.addEventListener('hashchange', notifyIfUrlChanged);
 setInterval(notifyIfUrlChanged, 1200);
 
+
+function generateSecureId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+}
+
+const nexusDocumentId = generateSecureId();
+
 // Listen for messages from Background Service Worker or Side Panel
 chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendResponse) => {
   if (message.type === 'PING') {
@@ -575,13 +673,41 @@ chrome.runtime.onMessage.addListener((message: NexusMessage, _sender, sendRespon
     sendResponse({
       type: 'INDEX_PAGE_ELEMENTS_RESULT',
       requestId: message.requestId,
-      payload: { elements, url: window.location.href, title: document.title },
+      payload: {
+        elements,
+        url: window.location.href,
+        title: document.title,
+        documentId: nexusDocumentId,
+      },
     });
     return true;
   }
 
   if (message.type === 'EXECUTE_BROWSER_ACTION') {
-    executeAction(message.payload).then((result) => {
+    const action = message.payload;
+
+    if (
+      action.observedDocumentId !== nexusDocumentId ||
+      action.observedUrl !== window.location.href
+    ) {
+      sendResponse({
+        type: 'BROWSER_ACTION_RESULT',
+        requestId: message.requestId,
+        payload: {
+          actionId: action.actionId,
+          actionType: action.actionType,
+          success: false,
+          executionTimeMs: 0,
+          domChanged: false,
+          postActionUrl: window.location.href,
+          verifiedStateChange: 'STALE_DOCUMENT',
+          error: 'Page changed after observation. Action blocked.',
+        },
+      });
+      return true;
+    }
+
+    executeAction(action).then((result) => {
       sendResponse({
         type: 'BROWSER_ACTION_RESULT',
         requestId: message.requestId,

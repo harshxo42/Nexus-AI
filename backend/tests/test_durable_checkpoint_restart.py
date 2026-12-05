@@ -145,7 +145,7 @@ def test_durable_checkpoint_and_backend_restart_recovery():
             "success": True,
             "executionTimeMs": 95,
             "domChanged": True,
-            "verifiedStateChange": "BOOKING_CONFIRMED",
+            "verifiedStateChange": "DOM_MUTATED",
         },
         user_id=user_id,
     )

@@ -177,7 +177,7 @@ def test_postgres_saver_checkpoint_persists_across_process_restart():
                 "success": True,
                 "executionTimeMs": 112,
                 "domChanged": True,
-                "verifiedStateChange": "BOOKING_CONFIRMED",
+                "verifiedStateChange": "DOM_MUTATED",
             },
             user_id=user_id,
         )
@@ -414,7 +414,7 @@ with PostgresSaver.from_conn_string(POSTGRES_CONN_STRING) as saver:
             "success": True,
             "executionTimeMs": 99,
             "domChanged": True,
-            "verifiedStateChange": "BOOKING_CONFIRMED",
+            "verifiedStateChange": "DOM_MUTATED",
         }},
         user_id=user_id,
     )

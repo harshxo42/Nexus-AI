@@ -231,7 +231,9 @@ class NexusAgentOrchestrator:
             session_state.status = "AWAITING_APPROVAL"
             session_state.stepHistory.append({
                 "step": session_state.currentStep,
+                "actionId": action.get("actionId"),
                 "actionType": action.get("actionType"),
+                "result": "PENDING_VERIFICATION",
                 "targetNexusId": action.get("targetNexusId"),
                 "targetSelector": action.get("targetSelector"),
                 "requiresApproval": True,
@@ -288,7 +290,9 @@ class NexusAgentOrchestrator:
         # Non-consequential action auto-authorized
         session_state.stepHistory.append({
             "step": session_state.currentStep,
-            "actionType": action.get("actionType"),
+            "actionId": action.get("actionId"),
+                "actionType": action.get("actionType"),
+                "result": "PENDING_VERIFICATION",
             "targetNexusId": action.get("targetNexusId"),
             "targetSelector": action.get("targetSelector"),
             "requiresApproval": False,
@@ -355,7 +359,45 @@ class NexusAgentOrchestrator:
                     "error": f"Access denied: Session '{session_id}' belongs to user '{session_state.userId}'",
                 }
 
+        if not session_state:
+            return {
+                "sessionId": session_id,
+                "actionId": action_id,
+                "approved": False,
+                "status": "SESSION_NOT_FOUND",
+                "resumed": False,
+                "error": "No valid agent session exists.",
+            }
+
         try:
+            snapshot = self.graph.get_state(cfg)
+            values = snapshot.values or {}
+            pending_action = values.get("action") or {}
+
+            pending_interrupt = any(
+                isinstance(item.value, dict)
+                and (item.value.get("action") or {}).get("actionId") == action_id
+                for task in snapshot.tasks
+                for item in task.interrupts
+            )
+
+            if (
+                session_state.status == "CANCELLED"
+                or values.get("status") == "CANCELLED"
+                or "approve" not in snapshot.next
+                or not action_id
+                or pending_action.get("actionId") != action_id
+                or not pending_interrupt
+            ):
+                return {
+                    "sessionId": session_id,
+                    "actionId": action_id,
+                    "approved": False,
+                    "status": "APPROVAL_NOT_PENDING",
+                    "resumed": False,
+                    "error": "No matching pending approval exists.",
+                }
+
             resumed = self.graph.invoke(
                 Command(resume={"approved": approved, "actionId": action_id}),
                 config=cfg,
@@ -375,14 +417,14 @@ class NexusAgentOrchestrator:
         except Exception as e:
             logger.warning("LangGraph approval resume error: %s", e)
             if session_state:
-                session_state.status = "APPROVED" if approved else "REJECTED"
+                session_state.status = "APPROVAL_FAILED"
             return {
                 "sessionId": session_id,
                 "actionId": action_id,
-                "approved": approved,
-                "status": "APPROVED" if approved else "REJECTED",
+                "approved": False,
+                "status": "APPROVAL_FAILED",
                 "resumed": False,
-                "error": str(e),
+                "error": "Approval could not be resumed safely.",
             }
 
     def verify_action(self, req: Dict[str, Any], user_id: str = "anonymous") -> Dict[str, Any]:
@@ -392,7 +434,7 @@ class NexusAgentOrchestrator:
         """
         action_id = req.get("actionId") or req.get("action_id", "unknown")
         action_type = req.get("actionType") or req.get("action_type", "CLICK")
-        success = req.get("success", True)
+        success = req.get("success") is True
         dom_changed = req.get("domChanged", False)
         error = req.get("error")
         state_change = req.get("verifiedStateChange") or ("MUTATED" if dom_changed else "STABLE")
@@ -408,6 +450,97 @@ class NexusAgentOrchestrator:
                     "error": f"Access denied: Session belongs to '{state.userId}'",
                     "verified": False,
                 }
+
+        def reject_verification(reason):
+            return {
+                "status": "VERIFICATION_REJECTED",
+                "actionId": action_id,
+                "success": False,
+                "verified": False,
+                "error": reason,
+            }
+
+        if not session_id or not action_id:
+            return reject_verification("Missing session or action identity.")
+
+        effective_user = state.userId if state and state.userId else user_id
+        cfg = {
+            "configurable": {
+                "thread_id": self._get_thread_id(session_id, effective_user)
+            }
+        }
+
+        try:
+            snapshot = self.graph.get_state(cfg)
+            values = snapshot.values or {}
+            authorized_action = values.get("action") or {}
+
+            if not values:
+                return reject_verification("Unknown session.")
+
+            owner = values.get("userId")
+            if owner and owner not in ("anonymous", "legacy", user_id) and user_id != "anonymous":
+                return {
+                    "status": "FORBIDDEN",
+                    "actionId": action_id,
+                    "success": False,
+                    "verified": False,
+                    "error": "Session ownership mismatch.",
+                }
+
+            if (
+                values.get("status") != "DISPATCH_AUTHORIZED"
+                or snapshot.next
+                or (state and state.status == "CANCELLED")
+                or authorized_action.get("actionId") != action_id
+                or authorized_action.get("actionType") != action_type
+            ):
+                return reject_verification("Action is not authorized for verification.")
+
+            history = [
+                dict(entry)
+                for entry in values.get("stepHistory", [])
+            ]
+
+            matching_entry = next(
+                (entry for entry in reversed(history)
+                 if entry.get("actionId") == action_id),
+                None
+            )
+
+            if matching_entry is None:
+                return reject_verification("Action history is missing.")
+
+            if matching_entry.get("result") != "PENDING_VERIFICATION":
+                return reject_verification("Action has already been verified.")
+
+            evidence = {
+                "CLICK": {"DOM_MUTATED", "URL_CHANGED"},
+                "TYPE": {"INPUT_VALUE_CONFIRMED"},
+                "SELECT": {"SELECT_VALUE_CONFIRMED"},
+                "SCROLL": {"SCROLL_POSITION_CHANGED"},
+                "WAIT_FOR_ELEMENT": {"ELEMENT_FOUND"},
+                "NAVIGATE": {"URL_CHANGED"},
+            }
+
+            if success and state_change not in evidence.get(action_type, set()):
+                return reject_verification("Unsupported outcome evidence.")
+
+            matching_entry["result"] = (
+                "FAILED" if not success or error else state_change
+            )
+
+            self.graph.update_state(
+                cfg,
+                {"stepHistory": history},
+            )
+
+            if state:
+                state.stepHistory = history
+
+        except Exception as exc:
+            logger.warning("Verification checkpoint error: %s", exc)
+            return reject_verification("Could not persist verification safely.")
 
         if not success or error:
             # Idempotent actions can safely retry; non-idempotent cannot

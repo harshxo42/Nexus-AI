@@ -117,6 +117,8 @@ def verify_agent_action(
     res = orchestrator.verify_action(req_data, user_id=user_id)
     if res.get("status") == "FORBIDDEN":
         raise HTTPException(status_code=403, detail=res.get("error", "Access denied."))
+    if res.get("status") == "VERIFICATION_REJECTED":
+        raise HTTPException(status_code=409, detail=res.get("error"))
     return res
 
 @router.post("/approval")
@@ -133,12 +135,25 @@ def handle_action_approval(
     )
     if res.get("status") == "FORBIDDEN":
         raise HTTPException(status_code=403, detail=res.get("error", "Access denied to session."))
+    if res.get("resumed") is not True:
+        raise HTTPException(
+            status_code=409,
+            detail="Approval could not be resumed safely.",
+        )
+
+    if req.approved and res.get("graphStatus") != "DISPATCH_AUTHORIZED":
+        raise HTTPException(
+            status_code=409,
+            detail="Action was not authorized for dispatch.",
+        )
+
     return {
         "sessionId": req.sessionId,
         "actionId": req.actionId,
         "approved": req.approved,
         "status": "APPROVED" if req.approved else "REJECTED",
-        "resumed": res.get("resumed", True),
+        "resumed": True,
+        "graphStatus": res.get("graphStatus"),
     }
 
 @router.post("/cancel")

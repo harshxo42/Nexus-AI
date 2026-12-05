@@ -166,39 +166,139 @@ def test_agent_select_and_wait_actions():
     assert result["action"]["actionType"] == "WAIT_FOR_ELEMENT"
 
 def test_agent_verify_and_recovery_logic():
-    """Verify outcome verification and safeToRetry idempotency flags."""
-    orchestrator = NexusAgentOrchestrator(engine=DeterministicMockDecisionAdapter())
+    """Verify authorized outcomes and recovery policy."""
+    orchestrator = NexusAgentOrchestrator(
+        engine=DeterministicMockDecisionAdapter()
+    )
 
-    # Successful mutation
-    success_verify = orchestrator.verify_action({
-        "actionId": "act-1",
+    def prepare_click():
+        session = orchestrator.create_session(
+            "Submit payment order",
+            "https://checkout.example.com",
+        )
+        session_id = session["sessionId"]
+
+        step = orchestrator.run_step({
+            "sessionId": session_id,
+            "goal": "Submit payment order",
+            "url": "https://checkout.example.com",
+            "title": "Mock Checkout",
+            "elements": [{
+                "nexusId": "btn-submit",
+                "tagName": "button",
+                "selector": "button#submit-order",
+                "text": "Submit Order",
+                "isInteractive": True,
+                "isVisible": True,
+                "isDisabled": False,
+            }],
+        })
+
+        assert step["status"] == "APPROVAL_REQUIRED", step
+        action = step["action"]
+        assert action["actionType"] == "CLICK"
+
+        return session_id, action["actionId"]
+
+    # Unknown session must not be verified.
+    unknown = orchestrator.verify_action({
+        "sessionId": "unknown-session",
+        "actionId": "unknown-action",
         "actionType": "CLICK",
         "success": True,
         "domChanged": True,
         "verifiedStateChange": "DOM_MUTATED",
     })
-    assert success_verify["success"] is True
-    assert success_verify["postActionState"] == "DOM_MUTATED"
+    assert unknown["status"] == "VERIFICATION_REJECTED"
+    assert unknown["verified"] is False
 
-    # Failed non-idempotent action (CLICK on submit): NOT safe to retry automatically
+    session_id, action_id = prepare_click()
+
+    report = {
+        "sessionId": session_id,
+        "actionId": action_id,
+        "actionType": "CLICK",
+        "success": True,
+        "domChanged": True,
+        "verifiedStateChange": "DOM_MUTATED",
+    }
+
+    # Verification before approval must fail.
+    premature = orchestrator.verify_action(report)
+    assert premature["status"] == "VERIFICATION_REJECTED"
+
+    # Incorrect approval ID must not consume the interrupt.
+    wrong = orchestrator.resume_approval(
+        session_id, "wrong-action-id", approved=True
+    )
+    assert wrong["resumed"] is False
+
+    approval = orchestrator.resume_approval(
+        session_id, action_id, approved=True
+    )
+    assert approval["resumed"] is True, approval
+    assert approval["graphStatus"] == "DISPATCH_AUTHORIZED"
+
+    # Sequential approval replay must fail.
+    replay = orchestrator.resume_approval(
+        session_id, action_id, approved=True
+    )
+    assert replay["resumed"] is False
+
+    # Wrong action identity must fail.
+    wrong_action = orchestrator.verify_action({
+        **report,
+        "actionId": "wrong-action-id",
+    })
+    assert wrong_action["status"] == "VERIFICATION_REJECTED"
+
+    # Unsupported evidence must fail.
+    unsupported = orchestrator.verify_action({
+        **report,
+        "verifiedStateChange": "BOOKING_CONFIRMED",
+    })
+    assert unsupported["status"] == "VERIFICATION_REJECTED"
+
+    # Correct authorized verification.
+    success = orchestrator.verify_action(report)
+    assert success["success"] is True, success
+    assert success["status"] == "VERIFIED"
+    assert success["postActionState"] == "DOM_MUTATED"
+
+    # Duplicate verification must fail.
+    duplicate = orchestrator.verify_action(report)
+    assert duplicate["status"] == "VERIFICATION_REJECTED"
+
+    # Verify persistence in the checkpoint.
+    checkpoint = orchestrator.get_checkpoint_state(session_id)
+    history = checkpoint["values"]["stepHistory"]
+
+    assert any(
+        entry.get("actionId") == action_id
+        and entry.get("result") == "DOM_MUTATED"
+        for entry in history
+    )
+
+    # Failed non-idempotent CLICK must not retry automatically.
+    failed_session, failed_action = prepare_click()
+
+    approval = orchestrator.resume_approval(
+        failed_session, failed_action, approved=True
+    )
+    assert approval["resumed"] is True
+
     failed_click = orchestrator.verify_action({
-        "actionId": "act-2",
+        "sessionId": failed_session,
+        "actionId": failed_action,
         "actionType": "CLICK",
         "success": False,
         "error": "Target element detached from DOM",
     })
+
+    assert failed_click["status"] == "VERIFIED_FAILURE", failed_click
     assert failed_click["success"] is False
     assert failed_click["safeToRetry"] is False
 
-    # Failed idempotent action (SCROLL): Safe to retry
-    failed_scroll = orchestrator.verify_action({
-        "actionId": "act-3",
-        "actionType": "SCROLL",
-        "success": False,
-        "error": "Scroll timed out",
-    })
-    assert failed_scroll["success"] is False
-    assert failed_scroll["safeToRetry"] is True
 
 def test_agent_cancellation():
     """Verify cancelling an active agent session."""

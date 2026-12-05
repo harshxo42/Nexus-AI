@@ -72,6 +72,9 @@ export interface JobContext {
 }
 
 export interface BrowserActionIntent {
+  observedTabId?: number;
+  observedDocumentId?: string;
+  observedUrl?: string;
   actionId: string;
   actionType: ActionType;
   targetNexusId?: string;

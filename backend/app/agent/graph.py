@@ -268,6 +268,8 @@ def build_nexus_state_graph(engine: DecisionEngine, checkpointer: Optional[Any] 
         # Record action in step history
         step_history.append({
             "step": current_step,
+            "actionId": action.get("actionId"),
+            "result": "PENDING_VERIFICATION",
             "actionType": action.get("actionType"),
             "targetNexusId": action.get("targetNexusId"),
             "targetSelector": action.get("targetSelector"),
@@ -307,7 +309,12 @@ def build_nexus_state_graph(engine: DecisionEngine, checkpointer: Optional[Any] 
                 "sessionId": state.get("sessionId"),
             })
 
-            approved = isinstance(decision, dict) and decision.get("approved", False)
+            approved = (
+                isinstance(decision, dict)
+                and decision.get("approved") is True
+                and decision.get("actionId") == action.get("actionId")
+                and bool(action.get("actionId"))
+            )
             if approved:
                 trace.append({
                     "phase": "APPROVE",

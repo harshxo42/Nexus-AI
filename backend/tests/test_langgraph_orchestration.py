@@ -252,3 +252,70 @@ def test_langgraph_validation_failure_short_circuits_before_approve():
     assert phases == ["OBSERVE", "PLAN", "DECIDE", "VALIDATE"]
     assert "APPROVE" not in phases
     assert "EXECUTE" not in phases
+
+
+def test_positive_approval_api_lifecycle(monkeypatch):
+    from backend.app.api.v1 import agent as api
+
+    engine = DeterministicMockDecisionAdapter()
+    orchestrator = NexusAgentOrchestrator(engine=engine)
+    monkeypatch.setattr(api, "orchestrator", orchestrator)
+
+    session = api.create_agent_session(
+        api.AgentSessionCreateRequest(
+            goal="Submit payment order",
+            url="https://checkout.example.com",
+            title="Mock Checkout",
+        )
+    )
+
+    session_id = session["sessionId"]
+
+    step = api.execute_agent_step(
+        api.AgentStepRequest(
+            sessionId=session_id,
+            goal="Submit payment order",
+            url="https://checkout.example.com",
+            title="Mock Checkout",
+            elements=[{
+                "nexusId": "nexus-btn-pay",
+                "tagName": "button",
+                "selector": "button#submit-order",
+                "text": "Submit Order",
+                "isInteractive": True,
+                "isVisible": True,
+                "isDisabled": False,
+            }],
+        )
+    )
+
+    assert step["status"] == "APPROVAL_REQUIRED"
+    action_id = step["action"]["actionId"]
+
+    approval = api.handle_action_approval(
+        api.ActionApprovalRequest(
+            sessionId=session_id,
+            actionId=action_id,
+            approved=True,
+        )
+    )
+
+    assert approval["approved"] is True
+    assert approval["resumed"] is True
+    assert approval["graphStatus"] == "DISPATCH_AUTHORIZED"
+
+    verification = api.verify_agent_action(
+        api.ActionVerificationRequest(
+            sessionId=session_id,
+            actionId=action_id,
+            actionType="CLICK",
+            success=True,
+            executionTimeMs=120,
+            domChanged=True,
+            verifiedStateChange="DOM_MUTATED",
+        )
+    )
+
+    assert verification["status"] == "VERIFIED"
+    assert verification["actionId"] == action_id
+    assert verification["success"] is True

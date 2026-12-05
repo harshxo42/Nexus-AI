@@ -257,34 +257,25 @@ def test_agent_session_and_step_api():
 
 
 def test_agent_approval_and_verification_api():
-    """Agent action approval and post-execution verification API endpoints."""
+    """Unknown sessions must never receive approval authorization."""
+    import pytest
+    from fastapi import HTTPException
+    from uuid import uuid4
     from backend.app.api.v1.agent import (
         handle_action_approval,
-        verify_agent_action,
         ActionApprovalRequest,
-        ActionVerificationRequest,
     )
-    appr_req = ActionApprovalRequest(
-        sessionId="sess-test-appr",
-        actionId="act-test-1",
+
+    req = ActionApprovalRequest(
+        sessionId=f"sess-unknown-{uuid4().hex}",
+        actionId=f"act-unknown-{uuid4().hex}",
         approved=True,
     )
-    appr_res = handle_action_approval(appr_req)
-    assert appr_res["status"] == "APPROVED"
-    assert appr_res["approved"] is True
 
-    verify_req = ActionVerificationRequest(
-        sessionId="sess-test-appr",
-        actionId="act-test-1",
-        actionType="CLICK",
-        success=True,
-        executionTimeMs=120,
-        domChanged=True,
-        verifiedStateChange="DOM_MUTATED",
-    )
-    verify_res = verify_agent_action(verify_req)
-    assert verify_res["status"] == "VERIFIED"
-    assert verify_res["postActionState"] == "DOM_MUTATED"
+    with pytest.raises(HTTPException) as exc:
+        handle_action_approval(req)
+
+    assert exc.value.status_code == 409
 
 
 def test_agent_cancel_and_get_session_api():

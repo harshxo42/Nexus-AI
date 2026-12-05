@@ -352,71 +352,136 @@ def test_playwright_e2e_cancellation_and_recovery():
             "Security violation: DOM was modified despite user cancelling approval!"
         )
 
-        # 3. OUTCOME VERIFICATION SCENARIO: Verify specific intended outcome
-        # Perform a valid TYPE action
-        search_el = next(el for el in elements if el["selector"] == "#search-input")
-        type_action = {
-            "actionId": "act-type-test",
-            "actionType": "TYPE",
-            "targetNexusId": search_el["nexusId"],
-            "targetSelector": "#search-input",
-            "inputValue": "mechanical keyboard",
-            "reasoning": "Search for keyboard",
-            "requiresApproval": False,
-            "confidenceScore": 0.95,
-            "impactLevel": "low",
-        }
-        type_res = page.evaluate("(act) => window.executeBrowserAction(act)", type_action)
-        assert type_res["success"] is True
+        # Cancelled actions cannot be verified or approved.
+        cancelled_action = step_result["action"]
 
-        # Intended outcome verification: must specifically confirm input field value and status text
-        actual_input_val = page.input_value("#search-input")
-        actual_status_text = page.inner_text("#result-status")
-        assert actual_input_val == "mechanical keyboard"
-        assert actual_status_text == "Searched: mechanical keyboard"
-
-        # Backend outcome verification
-        verify_result = orchestrator.verify_action({
+        cancelled_verify = orchestrator.verify_action({
             "sessionId": session_id,
-            "actionId": "act-type-test",
-            "actionType": "TYPE",
+            "actionId": cancelled_action["actionId"],
+            "actionType": cancelled_action["actionType"],
             "success": True,
             "domChanged": True,
             "verifiedStateChange": "DOM_MUTATED",
         })
-        assert verify_result["status"] == "VERIFIED"
-        assert verify_result["postActionState"] == "DOM_MUTATED"
+        assert cancelled_verify["status"] == "VERIFICATION_REJECTED"
 
-        # 4. RECOVERY SCENARIO: Stale element handling & idempotency
-        # Attempt action on a non-existent/stale selector
-        stale_action = {
-            "actionId": "act-stale-1",
-            "actionType": "CLICK",
-            "targetNexusId": "nexus-nonexistent",
-            "targetSelector": "#deleted-element",
-            "reasoning": "Click element that no longer exists",
-        }
-        stale_exec = page.evaluate("(act) => window.executeBrowserAction(act)", stale_action)
+        cancelled_approval = orchestrator.resume_approval(
+            session_id,
+            cancelled_action["actionId"],
+            approved=True,
+        )
+        assert cancelled_approval["resumed"] is False
+
+        # Every recovery scenario uses a fresh authorized session.
+        def prepare_action(goal, observed_elements, expected_type):
+            session = orchestrator.create_session(
+                goal, FIXTURE_URL, "Test Sandbox"
+            )
+            sid = session["sessionId"]
+
+            step = orchestrator.run_step({
+                "sessionId": sid,
+                "goal": goal,
+                "url": FIXTURE_URL,
+                "title": "Test Sandbox",
+                "elements": observed_elements,
+            })
+
+            assert step["success"] is True, step
+            action = step["action"]
+            assert action["actionType"] == expected_type, action
+
+            if step["status"] == "APPROVAL_REQUIRED":
+                approval = orchestrator.resume_approval(
+                    sid, action["actionId"], approved=True
+                )
+                assert approval["resumed"] is True, approval
+                assert approval["graphStatus"] == "DISPATCH_AUTHORIZED"
+            else:
+                assert step["status"] == "DISPATCH_AUTHORIZED", step
+
+            return sid, action
+
+        # 3. Authorized TYPE action with actual DOM verification.
+        search_el = next(
+            el for el in elements
+            if el["selector"] == "#search-input"
+        )
+
+        type_session, type_action = prepare_action(
+            "Search for keyboard",
+            [search_el],
+            "TYPE",
+        )
+
+        type_res = page.evaluate(
+            "(act) => window.executeBrowserAction(act)",
+            type_action,
+        )
+        assert type_res["success"] is True, type_res
+
+        expected_value = type_action["inputValue"]
+        assert page.input_value("#search-input") == expected_value
+        assert page.inner_text("#result-status") == (
+            f"Searched: {expected_value}"
+        )
+
+        verify_result = orchestrator.verify_action({
+            "sessionId": type_session,
+            "actionId": type_action["actionId"],
+            "actionType": "TYPE",
+            "success": True,
+            "domChanged": True,
+            "verifiedStateChange": "INPUT_VALUE_CONFIRMED",
+        })
+
+        assert verify_result["status"] == "VERIFIED", verify_result
+        assert verify_result["postActionState"] == "INPUT_VALUE_CONFIRMED"
+
+        # 4. Authorize a CLICK, then remove its target from the DOM.
+        click_session, stale_action = prepare_action(
+            "Submit order transaction",
+            [submit_el],
+            "CLICK",
+        )
+
+        page.locator("#submit-btn").evaluate("(el) => el.remove()")
+
+        stale_exec = page.evaluate(
+            "(act) => window.executeBrowserAction(act)",
+            stale_action,
+        )
+
         assert stale_exec["success"] is False
         assert "Target not found" in stale_exec["error"]
 
-        # Verify failure in orchestrator: CLICK is non-idempotent -> safeToRetry must be False
         fail_verify = orchestrator.verify_action({
-            "actionId": "act-stale-1",
+            "sessionId": click_session,
+            "actionId": stale_action["actionId"],
             "actionType": "CLICK",
             "success": False,
             "error": stale_exec["error"],
         })
-        assert fail_verify["status"] == "VERIFIED_FAILURE"
+
+        assert fail_verify["status"] == "VERIFIED_FAILURE", fail_verify
         assert fail_verify["safeToRetry"] is False
 
-        # Idempotent action failure (SCROLL / WAIT) -> safeToRetry must be True
+        # 5. Authorized SCROLL failure recovery policy.
+        scroll_session, scroll_action = prepare_action(
+            "Scroll down the page",
+            [],
+            "SCROLL",
+        )
+
         scroll_fail_verify = orchestrator.verify_action({
-            "actionId": "act-scroll-fail",
+            "sessionId": scroll_session,
+            "actionId": scroll_action["actionId"],
             "actionType": "SCROLL",
             "success": False,
-            "error": "Scroll position out of bounds",
+            "error": "Simulated scroll position out of bounds",
         })
+
+        assert scroll_fail_verify["status"] == "VERIFIED_FAILURE", scroll_fail_verify
         assert scroll_fail_verify["safeToRetry"] is True
 
         browser.close()

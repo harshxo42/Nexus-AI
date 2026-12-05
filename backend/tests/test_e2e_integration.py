@@ -153,13 +153,20 @@ def test_e2e_agent_cycle_observe_plan_decide_approval_execute_verify(e2e_db):
     from backend.app.agent.langgraph_agent import NexusAgentOrchestrator
     import backend.app.api.v1.agent as agent_module
 
-    session_id = "agent-e2e-session-001"
 
     # Force the module-level orchestrator to use the deterministic mock engine,
     # ensuring no live Gemini network call is made during this integration test.
     mock_orchestrator = NexusAgentOrchestrator(engine=DeterministicMockDecisionAdapter())
+    session = mock_orchestrator.create_session(
+        goal="Submit contact inquiry on product page",
+        url="https://company.example.com/contact",
+        title="Contact Us",
+    )
+    session_id = session["sessionId"]
+
     with patch.object(agent_module, "orchestrator", mock_orchestrator):
         step_req = AgentStepRequest(
+            sessionId=session_id,
             goal="Submit contact inquiry on product page",
             url="https://company.example.com/contact",
             title="Contact Us",
@@ -252,23 +259,43 @@ def test_e2e_agent_cycle_observe_plan_decide_approval_execute_verify(e2e_db):
     # ---- Phase 6: EXECUTE ----
     # Simulates the user granting approval in the side panel, after which the Chrome
     # extension executes the action in the live DOM. The backend records the approval.
+    if step_res["status"] == "APPROVAL_REQUIRED":
+        approval = mock_orchestrator.resume_approval(
+            session_id=session_id,
+            action_id=action_data["actionId"],
+            approved=True,
+        )
+        assert approval["resumed"] is True, approval
+        assert approval["graphStatus"] == "DISPATCH_AUTHORIZED"
+
     trace.approved_by_user = True
     trace.execution_status = "executed"  # Set only AFTER approval, not before
     e2e_db.commit()
 
     # ---- Phase 7: VERIFY ----
     # The extension reports back the DOM state after execution.
+    evidence = {
+        "CLICK": "DOM_MUTATED",
+        "TYPE": "INPUT_VALUE_CONFIRMED",
+        "SELECT": "SELECT_VALUE_CONFIRMED",
+        "SCROLL": "SCROLL_POSITION_CHANGED",
+        "NAVIGATE": "URL_CHANGED",
+        "WAIT_FOR_ELEMENT": "ELEMENT_FOUND",
+    }[action_data["actionType"]]
+
     verify_req = ActionVerificationRequest(
+        sessionId=session_id,
+        verifiedStateChange=evidence,
         actionId=action_data["actionId"],
         actionType=action_data["actionType"],
         success=True,
         executionTimeMs=42,
         domChanged=True,
     )
-    verify_res = verify_agent_action(verify_req)
+    with patch.object(agent_module, "orchestrator", mock_orchestrator):
+        verify_res = verify_agent_action(verify_req)
     assert verify_res["status"] == "VERIFIED"
-    # domChanged=True and no verifiedStateChange provided → orchestrator returns "MUTATED"
-    assert verify_res["postActionState"] == "MUTATED"
+    assert verify_res["postActionState"] == evidence
     assert verify_res["success"] is True
 
     trace.verification_result = f"Status: {verify_res['status']}, DOM: {verify_res['postActionState']}"
