@@ -97,7 +97,7 @@ class DeterministicMockDecisionAdapter:
                 state.elements[0],
             )
             el_text = (first_clickable.text or "").lower()
-            impact = "high" if any(w in el_text for w in ["submit", "delete", "buy", "pay", "apply"]) else "low"
+            impact = "high" if any(w in el_text for w in ["submit", "delete", "buy", "pay", "apply", "confirm", "purchase"]) else "low"
             return BrowserAction(
                 actionId=action_id,
                 actionType="CLICK",

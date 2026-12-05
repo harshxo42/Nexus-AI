@@ -96,7 +96,7 @@ def test_postgres_saver_checkpoint_persists_across_process_restart():
         )
 
         sess = orchestrator1.create_session(
-            goal="Book airline ticket — PostgreSQL restart test",
+            goal="Purchase airline ticket — high-impact consequential action",
             url="https://airline-fixture.localhost/checkout",
             title="Airline Checkout (Fixture)",
             user_id=user_id,
