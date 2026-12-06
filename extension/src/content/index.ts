@@ -1221,25 +1221,43 @@ function cleanJobDescriptionLines(rawText: string): string {
   return deduped.join('\n\n').trim();
 }
 
-function isInvalidJobTitleCandidate(rawTitle: string, knownLocation?: string): boolean {
+function isInvalidJobTitleCandidate(rawTitle: string, knownLocation?: string, knownCompany?: string): boolean {
   const txt = rawTitle.replace(/\s+/g, ' ').trim();
   if (!txt || txt.length < 2 || txt.length > 140) return true;
   if (/^(on[\s-]?site|hybrid|remote)$/i.test(txt)) return true;
   if (/^(full[\s-]?time|part[\s-]?time|contract|internship|temporary|freelance|volunteer)$/i.test(txt)) return true;
+  // Reject UI controls, action labels, pagination/expanders, and LinkedIn section headings
   if (
-    /^(about\s+the\s+job|about\s+the\s+company|matches\s+your\s+job\s+preferences|people\s+you\s+can\s+reach\s+out\s+to|meet\s+the\s+hiring\s+team|how\s+you\s+match|hiring\s+insights|similar\s+jobs|more\s+jobs\s+for\s+you|apply|easy\s+apply|save|saved|share|show\s+more|show\s+less|jobs|linkedin|linkedin\s+jobs)$/i.test(
+    /^(about\s+the\s+job|about\s+the\s+company|matches\s+your\s+job\s+preferences|people\s+you\s+can\s+reach\s+out\s+to|meet\s+the\s+hiring\s+team|how\s+you\s+match|hiring\s+insights|similar\s+jobs|more\s+jobs\s+for\s+you|people\s+also\s+viewed|apply|easy\s+apply|save|saved|share|show\s+all|show\s+more|show\s+less|show\s+fewer|see\s+all|see\s+more|see\s+less|view\s+all|view\s+more|read\s+more|learn\s+more|back|next|previous|close|dismiss|cancel|submit|sign\s+in|join\s+now|follow|following|connect|message|report|promoted|sponsored|jobs|linkedin|linkedin\s+jobs)$/i.test(
       txt
     )
   ) {
     return true;
   }
-  if (/\b(\d+\s+applicants?|over\s+\d+\s+applicants?|clicked\s+apply|reposted|actively\s+reviewing|be\s+an\s+early\s+applicant)\b/i.test(txt)) {
+  if (/^(?:show|see|view|hide|expand|collapse|load)\s+(?:all|more|less|fewer|details)\b/i.test(txt)) {
+    return true;
+  }
+  if (/\b(\d+\s+applicants?|over\s+\d+\s+applicants?|clicked\s+apply|reposted|actively\s+reviewing|be\s+an\s+early\s+applicant|connections?\s+work\s+here|alumni\s+work\s+here)\b/i.test(txt)) {
     return true;
   }
   if (/^\d+\s+(?:second|minute|hour|day|week|month)s?\s+ago$/i.test(txt)) {
     return true;
   }
   if (knownLocation && txt.toLowerCase() === knownLocation.toLowerCase()) {
+    return true;
+  }
+  if (knownCompany && txt.toLowerCase() === knownCompany.toLowerCase()) {
+    return true;
+  }
+  return false;
+}
+
+function isUiControlElement(el: Element): boolean {
+  if (el.tagName === 'BUTTON') return true;
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'button' || role === 'tab' || role === 'menuitem') return true;
+  if (el.hasAttribute('aria-expanded')) return true;
+  if (el.closest('button, [role="button"], [role="navigation"], [role="tablist"], nav, aside, .artdeco-button')) {
     return true;
   }
   return false;
@@ -1665,47 +1683,73 @@ function extractJobPostingFromDom(): JobContext {
       '.top-card-layout__title',
       'h1.t-24',
       'h1',
-      jobId ? `a[href*="/jobs/view/${jobId}"]` : '',
+      jobId ? `h2 a[href*="/jobs/view/${jobId}"], h3 a[href*="/jobs/view/${jobId}"]` : '',
       'h2',
+      jobId ? `a[href*="/jobs/view/${jobId}"]` : '',
     ].filter(Boolean);
+
+    const parsedDocTitle = parseTitleAndCompanyFromDocumentTitle(document.title);
+    const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
+    const parsedOgTitle = parseTitleAndCompanyFromDocumentTitle(ogTitle);
+    const corroboratedDocTitle =
+      parsedDocTitle.title && !isInvalidJobTitleCandidate(parsedDocTitle.title, liLocation, liCompany)
+        ? parsedDocTitle
+        : parsedOgTitle.title && !isInvalidJobTitleCandidate(parsedOgTitle.title, liLocation, liCompany)
+        ? parsedOgTitle
+        : { title: '', company: '' };
+
     let liTitle = '';
     let titleFromLowPriorityFallback = false;
-    for (let i = 0; i < liTitleSelectors.length; i++) {
-      const sel = liTitleSelectors[i];
+    for (const sel of liTitleSelectors) {
+      const isLinkOnlySel = sel.startsWith('a[href*=');
+      const isHeadingFallback = sel === 'h2' || isLinkOnlySel;
       const candidates = Array.from(liDetailsRoot.querySelectorAll(sel));
       for (const el of candidates) {
-        if (isInsideExcludedOrDesc(el)) continue;
+        if (isInsideExcludedOrDesc(el) || isUiControlElement(el)) continue;
         const txt = extractTextWithSpaces(el);
-        if (!isInvalidJobTitleCandidate(txt, liLocation)) {
-          liTitle = txt;
-          titleFromLowPriorityFallback = sel === 'h2';
-          break;
+        if (isInvalidJobTitleCandidate(txt, liLocation, liCompany)) continue;
+        // Never accept a bare <a> link unless it is corroborated by document.title / og:title
+        if (
+          isLinkOnlySel &&
+          (!corroboratedDocTitle.title ||
+            (txt.toLowerCase() !== corroboratedDocTitle.title.toLowerCase() &&
+              !corroboratedDocTitle.title.toLowerCase().includes(txt.toLowerCase())))
+        ) {
+          continue;
         }
+        liTitle = txt;
+        titleFromLowPriorityFallback = isHeadingFallback;
+        break;
       }
       if (liTitle) break;
     }
 
-    const parsedDocTitle = parseTitleAndCompanyFromDocumentTitle(document.title);
     let ambiguousTitle = false;
-    if (!liTitle && parsedDocTitle.title && !isInvalidJobTitleCandidate(parsedDocTitle.title, liLocation)) {
-      liTitle = parsedDocTitle.title;
-      // Corroborated if company also matches document.title; otherwise mark ambiguous
-      if (!parsedDocTitle.company || !liCompany || parsedDocTitle.company.toLowerCase() !== liCompany.toLowerCase()) {
+    const companyCorroboratesDoc = Boolean(
+      corroboratedDocTitle.company &&
+        liCompany &&
+        (corroboratedDocTitle.company.toLowerCase() === liCompany.toLowerCase() ||
+          corroboratedDocTitle.company.toLowerCase().includes(liCompany.toLowerCase()) ||
+          liCompany.toLowerCase().includes(corroboratedDocTitle.company.toLowerCase()))
+    );
+
+    if (!liTitle && corroboratedDocTitle.title) {
+      liTitle = corroboratedDocTitle.title;
+      if (!companyCorroboratesDoc) {
         ambiguousTitle = true;
       }
     } else if (
       titleFromLowPriorityFallback &&
-      parsedDocTitle.title &&
-      !isInvalidJobTitleCandidate(parsedDocTitle.title, liLocation) &&
-      parsedDocTitle.company &&
-      liCompany &&
-      parsedDocTitle.company.toLowerCase() === liCompany.toLowerCase() &&
-      parsedDocTitle.title.toLowerCase() !== liTitle.toLowerCase()
+      corroboratedDocTitle.title &&
+      companyCorroboratesDoc &&
+      corroboratedDocTitle.title.toLowerCase() !== liTitle.toLowerCase()
     ) {
-      liTitle = parsedDocTitle.title;
+      liTitle = corroboratedDocTitle.title;
+    } else if (titleFromLowPriorityFallback && !companyCorroboratesDoc) {
+      ambiguousTitle = true;
     }
-    if (!liCompany && parsedDocTitle.company) {
-      liCompany = parsedDocTitle.company;
+    if (!liCompany && corroboratedDocTitle.company) {
+      liCompany = corroboratedDocTitle.company;
     }
 
     // Extract header workplace & employment pills independently from description

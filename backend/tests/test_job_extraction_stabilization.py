@@ -419,3 +419,66 @@ def test_live_linkedin_workplace_pill_title_fallback_and_about_heading_whitespac
     assert "title" in res_inv["missingFields"]
     assert res_inv["confidence"] != "high"
     assert res_inv["isComplete"] is False
+
+
+def test_linkedin_show_all_button_and_ui_controls_never_become_job_title():
+    """
+    Regression test for release-blocker bug on https://www.linkedin.com/jobs/view/4498961055/:
+    - Unrelated 'Show all' link/button (<a href="/jobs/view/4498961055/">Show all</a>)
+      and UI control headings inside detailsRoot must NEVER be selected as title.
+    - Corroborated document.title ('Software Engineer | Cisco | LinkedIn') or valid
+      semantic heading selects 'Software Engineer' and 'Cisco'.
+    - Tested on both standalone /jobs/view/ and split-pane /jobs/search-results/ layouts.
+    """
+    cisco_html = """
+    <!DOCTYPE html>
+    <html><head><title>Software Engineer | Cisco | LinkedIn</title></head><body>
+      <main>
+        <div class="job-view-layout">
+          <div class="top-card-sdui">
+            <a href="/company/cisco/">Cisco</a>
+            <a href="/jobs/view/4498961055/hiring-team/">Show all</a>
+            <button aria-expanded="false">Show all</button>
+            <div role="button">See all</div>
+            <h2>Meet the hiring team</h2>
+          </div>
+          <div id="job-details">
+            <p>Cisco is hiring a Software Engineer with strong Python, OOP, data structures, algorithms, and Git skills.</p>
+            <p>Preferred: pytest, unittest, Docker, Jenkins, GitHub Actions.</p>
+          </div>
+        </div>
+      </main>
+    </body></html>
+    """
+    for url in (
+        "https://www.linkedin.com/jobs/view/4498961055/",
+        "https://www.linkedin.com/jobs/search-results/?currentJobId=4498961055",
+    ):
+        res = _run_extract_on_html(cisco_html, url)
+        assert res["title"] == "Software Engineer"
+        assert res["company"] == "Cisco"
+        assert res["title"] != "Show all"
+        assert res["jobId"] == "4498961055"
+        assert res["isComplete"] is True
+
+    # Missing reliable title + non-job document.title -> empty title, low confidence, incomplete
+    no_title_html = """
+    <!DOCTYPE html>
+    <html><head><title>LinkedIn</title></head><body>
+      <main>
+        <div class="job-view-layout">
+          <a href="/company/cisco/">Cisco</a>
+          <a href="/jobs/view/4498961055/people/">Show all</a>
+          <button>View all</button>
+          <div id="job-details">
+            <p>Cisco is hiring an engineer with strong Python, OOP, data structures, algorithms, and Git skills.</p>
+          </div>
+        </div>
+      </main>
+    </body></html>
+    """
+    res_none = _run_extract_on_html(no_title_html, "https://www.linkedin.com/jobs/view/4498961055/")
+    assert res_none["title"] == ""
+    assert "title" in res_none["missingFields"]
+    assert res_none["isComplete"] is False
+    assert res_none["confidence"] != "high"
