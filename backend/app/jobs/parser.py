@@ -85,6 +85,7 @@ TECH_SKILLS_TAXONOMY = {
         "react", "reactjs", "react.js", "next.js", "nextjs", "vue", "angular", "fastapi", "flask", "django", "express",
         "node.js", "nodejs", "nestjs", "spring boot", "tailwind css", "tailwind", "redux", "graphql",
         "rest api", "rest apis", "rest-api", "restful", "restful api", "restful apis",
+        "pytest", "unittest",
         "langchain", "langgraph", "pytorch", "tensorflow", "scikit-learn", "pandas", "numpy"
     },
     "ai_ml": {
@@ -102,13 +103,14 @@ TECH_SKILLS_TAXONOMY = {
         "docker", "kubernetes", "k8s", "aws", "amazon web services", "gcp", "google cloud", "google cloud platform",
         "azure", "microsoft azure", "terraform", "ci/cd", "cicd", "continuous integration", "continuous delivery",
         "continuous integration and delivery", "continuous integration/continuous delivery",
-        "github actions", "gitlab ci", "jenkins", "helm", "linux", "nginx", "prometheus",
+        "github actions", "gitlab ci", "jenkins", "helm", "linux", "git", "nginx", "prometheus",
         "grafana", "opentelemetry"
     },
     "concepts": {
         "microservices", "system design", "data structures", "algorithms", "dsa",
         "data structures and algorithms", "data structures & algorithms", "algorithms and data structures",
         "oop", "oops", "object-oriented programming", "object oriented programming",
+        "asynchronous programming", "networking",
         "rag", "retrieval augmented generation", "agentic workflows", "distributed systems",
         "event driven architecture", "chrome extension", "manifest v3", "web scraping"
     }
@@ -326,16 +328,18 @@ class ResumeParser:
         for skill in ALL_TECH_SKILLS:
             if skill in ("c++", "c#"):
                 pattern = rf"(?<!\w){re.escape(skill)}(?=\s|,|;|\.|$|/|\))"
+            elif skill == "ai":
+                # Avoid matching marketing phrases like "AI era" or "AI age"
+                pattern = r"(?<!\w)ai(?!\s+(?:era|age|revolution|boom|hype)\b)(?!\w)"
             else:
                 pattern = rf"(?<!\w){re.escape(skill)}(?!\w)"
             if re.search(pattern, text_lower):
                 norm = cls.normalize_skill(skill)
-                found.add(norm)
                 if norm == "dsa":
                     found.add("data structures")
                     found.add("algorithms")
-        if "data structures" in found and "algorithms" in found:
-            found.add("dsa")
+                else:
+                    found.add(norm)
         return sorted(list(found))
 
     @classmethod

@@ -167,26 +167,53 @@ class JobDescriptionExtractor:
     @classmethod
     def _partition_skills(cls, text: str) -> Tuple[List[str], List[str]]:
         lines = text.split("\n")
-        req_lines = []
-        pref_lines = []
-        current_section = "req"
+        req_lines: List[str] = []
+        pref_lines: List[str] = []
+        preamble_lines: List[str] = []
+        current_section = "preamble"
+        saw_section_header = False
 
-        req_triggers = ["requirements", "what you need", "must have", "qualifications", "minimum qualifications", "what you'll bring"]
-        pref_triggers = ["preferred qualifications", "nice to have", "bonus points", "bonus qualifications", "desired skills", "preferred:"]
+        req_triggers = (
+            "requirements", "required skills", "required qualifications", "minimum qualifications",
+            "what you need", "must have", "qualifications", "what you'll bring",
+            "who you are", "technical skills", "skills & experience", "responsibilities",
+            "what you'll do", "role requirements",
+        )
+        pref_triggers = (
+            "preferred", "nice to have", "good to have", "bonus",
+            "desired skills", "desired qualifications", "plus:", "optional",
+        )
+        ignore_triggers = (
+            "about us", "about the company", "who we are", "why join",
+            "why cisco", "our company", "equal opportunity", "benefits",
+            "perks", "compensation", "diversity",
+        )
 
         for line in lines:
             line_clean = line.strip().lower()
-            if any(t in line_clean for t in pref_triggers):
+            is_short_header = len(line_clean) <= 60
+            if is_short_header and any(t in line_clean for t in pref_triggers):
                 current_section = "pref"
+                saw_section_header = True
                 continue
-            elif any(t in line_clean for t in req_triggers):
+            elif is_short_header and any(t in line_clean for t in req_triggers):
                 current_section = "req"
+                saw_section_header = True
+                continue
+            elif is_short_header and any(t in line_clean for t in ignore_triggers):
+                current_section = "ignore"
+                saw_section_header = True
                 continue
 
             if current_section == "pref":
                 pref_lines.append(line)
-            else:
+            elif current_section == "req":
                 req_lines.append(line)
+            elif current_section == "preamble":
+                preamble_lines.append(line)
+
+        if not saw_section_header or (not req_lines and not pref_lines):
+            req_lines = preamble_lines + req_lines
 
         pref_text = "\n".join(pref_lines)
         req_text = "\n".join(req_lines)
@@ -229,15 +256,16 @@ class HybridJobMatcher:
         Evaluate candidate resume against a structured Job Description.
         """
         # 1. Skill Extraction (normalized to prevent alias double-counting) + Alternative Groups
-        resume_skills = set(ResumeParser.normalize_skills(resume_data.get("skills", [])))
-        # Expand DSA <-> Data Structures + Algorithms consistently on both sides
-        if "dsa" in resume_skills:
-            resume_skills.update({"data structures", "algorithms"})
-        if "data structures" in resume_skills and "algorithms" in resume_skills:
-            resume_skills.add("dsa")
+        def _expand_dsa(skill_set: Set[str]) -> Set[str]:
+            if "dsa" in skill_set:
+                skill_set = set(skill_set)
+                skill_set.discard("dsa")
+                skill_set.update({"data structures", "algorithms"})
+            return skill_set
 
-        raw_req_skills = set(ResumeParser.normalize_skills(jd_data.get("required_skills", [])))
-        pref_skills = set(ResumeParser.normalize_skills(jd_data.get("preferred_skills", [])))
+        resume_skills = _expand_dsa(set(ResumeParser.normalize_skills(resume_data.get("skills", []))))
+        raw_req_skills = _expand_dsa(set(ResumeParser.normalize_skills(jd_data.get("required_skills", []))))
+        pref_skills = _expand_dsa(set(ResumeParser.normalize_skills(jd_data.get("preferred_skills", []))))
         pref_skills -= raw_req_skills
 
         alt_groups = jd_data.get("alternative_groups") or []
@@ -322,8 +350,14 @@ class HybridJobMatcher:
 
         if req_years <= 0.0:
             eligibility_score = 100.0
+            eligibility_rationale = (
+                "Fresher-friendly or 0+ years requirement: full eligibility credit (100%)."
+            )
         elif raw_cand_years is None:
             eligibility_score = 60.0
+            eligibility_rationale = (
+                f"Professional experience could not be reliably determined (scored at neutral 60% vs {req_years:.0f}+ required years)."
+            )
             eligibility_warnings.append(
                 f"Professional experience could not be reliably determined from resume; JD requests {req_years:.0f}+ years."
             )
@@ -331,9 +365,16 @@ class HybridJobMatcher:
             cand_years = float(raw_cand_years)
             if cand_years >= req_years:
                 eligibility_score = 100.0
+                eligibility_rationale = (
+                    f"Resume shows {cand_years:.1f} professional years, meeting the {req_years:.0f}+ year requirement (100%)."
+                )
             else:
                 diff = req_years - cand_years
                 eligibility_score = max(30.0, 100.0 - (diff * 20.0))
+                eligibility_rationale = (
+                    f"JD requires {req_years:.0f}+ professional years; resume shows {cand_years:.1f} years "
+                    f"(gap of {diff:.1f} yrs -> {eligibility_score:.0f}% = max(30%, 100% - 20%/yr))."
+                )
                 if diff >= 1.5:
                     eligibility_warnings.append(
                         f"Experience gap: JD requires {req_years:.0f}+ years of professional experience, "
@@ -415,6 +456,7 @@ class HybridJobMatcher:
             },
             "unverified_skills": unverified_skills,
             "eligibility_warnings": eligibility_warnings,
+            "eligibility_rationale": eligibility_rationale,
             "tailored_bullets": tailored_bullets,
             "candidate_name": resume_data.get("candidate_name") or "[Your Name]",
             "role_title": jd_data.get("title", "Role"),

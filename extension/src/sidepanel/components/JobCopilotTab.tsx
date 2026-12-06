@@ -169,7 +169,36 @@ export const JobCopilotTab: React.FC = () => {
     }
   }, [selectedJobContext]);
 
+  const handleResumeSelectChange = (nextId: string) => {
+    setSelectedResumeId(nextId);
+    matchRequestSeqRef.current += 1;
+    materialRequestSeqRef.current += 1;
+    setMatchResult(null);
+    setMultiRanking(null);
+    setGeneratedMaterial(null);
+    setEditableMaterialText('');
+    setCopiedMaterial(false);
+    setIsEditingMaterial(false);
+    setMatchError(null);
+    setMaterialError(null);
+  };
+
+  const handleMaterialTypeSelectChange = (nextType: string) => {
+    setMaterialType(nextType);
+    materialRequestSeqRef.current += 1;
+    setGeneratedMaterial(null);
+    setEditableMaterialText('');
+    setCopiedMaterial(false);
+    setIsEditingMaterial(false);
+    setMaterialError(null);
+  };
+
   const updateJobContextField = (patch: Partial<JobContext>) => {
+    materialRequestSeqRef.current += 1;
+    setGeneratedMaterial(null);
+    setEditableMaterialText('');
+    setCopiedMaterial(false);
+    setIsEditingMaterial(false);
     const nextTitle = patch.title !== undefined ? patch.title : roleTitle;
     const nextCompany = patch.company !== undefined ? patch.company : companyName;
     const nextLocation = patch.location !== undefined ? patch.location : jobLocation;
@@ -754,18 +783,7 @@ export const JobCopilotTab: React.FC = () => {
               <label className="text-[11px] font-medium text-gray-500">Resume:</label>
               <select
                 value={selectedResumeId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedResumeId(nextId);
-                  matchRequestSeqRef.current += 1;
-                  materialRequestSeqRef.current += 1;
-                  setMatchResult(null);
-                  setMultiRanking(null);
-                  setGeneratedMaterial(null);
-                  setEditableMaterialText('');
-                  setMatchError(null);
-                  setMaterialError(null);
-                }}
+                onChange={(e) => handleResumeSelectChange(e.target.value)}
                 className="flex-1 px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-xs"
               >
                 <option value="ALL">Auto-Rank All Resumes</option>
@@ -875,14 +893,17 @@ export const JobCopilotTab: React.FC = () => {
                 </div>
               )}
 
-              {/* Eligibility Warnings */}
-              {matchResult.eligibility_warnings && matchResult.eligibility_warnings.length > 0 && (
+              {/* Eligibility Warnings & Rationale */}
+              {(matchResult.eligibility_rationale || (matchResult.eligibility_warnings && matchResult.eligibility_warnings.length > 0)) && (
                 <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] flex items-start space-x-1.5">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                  <div>
-                    {matchResult.eligibility_warnings.map((w: string, i: number) => (
+                  <div className="space-y-0.5">
+                    {matchResult.eligibility_warnings?.map((w: string, i: number) => (
                       <p key={i}>{w}</p>
                     ))}
+                    {matchResult.eligibility_rationale && (
+                      <p className="text-[10px] opacity-90">{matchResult.eligibility_rationale}</p>
+                    )}
                   </div>
                 </div>
               )}
@@ -1151,8 +1172,9 @@ export const JobCopilotTab: React.FC = () => {
               <div>
                 <label className="text-[10px] text-gray-500">Material Type</label>
                 <select
+                  aria-label="Material Type"
                   value={materialType}
-                  onChange={(e) => setMaterialType(e.target.value)}
+                  onChange={(e) => handleMaterialTypeSelectChange(e.target.value)}
                   className="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-xs font-semibold"
                 >
                   <option value="cover_letter">Cover Letter</option>
@@ -1166,8 +1188,9 @@ export const JobCopilotTab: React.FC = () => {
               <div>
                 <label className="text-[10px] text-gray-500">Source Resume</label>
                 <select
-                  value={selectedResumeId}
-                  onChange={(e) => setSelectedResumeId(e.target.value)}
+                  aria-label="Source Resume"
+                  value={selectedResumeId && selectedResumeId !== 'ALL' ? selectedResumeId : resumes[0]?.id || ''}
+                  onChange={(e) => handleResumeSelectChange(e.target.value)}
                   className="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-xs"
                 >
                   {resumes.map((r) => (
