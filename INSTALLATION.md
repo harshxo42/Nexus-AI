@@ -1,31 +1,40 @@
 # Installing Nexus AI Chrome Extension (Zero Local Dependencies)
 
-Nexus AI connects directly to the cloud-hosted HTTPS backend (`https://nexus-ai-backend-aaja.onrender.com`). **End users do not need Docker, Python, Node.js, PostgreSQL, Redis, local servers, or personal Gemini API keys.**
+Nexus AI connects directly to the cloud-hosted HTTPS backend (`https://nexus-ai-backend-us.onrender.com`). **End users do not need Docker, Python, Node.js, PostgreSQL, Redis, local servers, or personal Gemini API keys.**
 
 ---
 
 ## Package Verification
 
-- **Artifact:** `extension/dist/nexus-ai-extension.zip` (1,169,241 bytes)
-- **SHA-256 Checksum:** `D42989F2F26654EC87195CBC9BAB58521EBC4C34D896A1AA09F5D15FA6F03AD6`
+- **Artifact:** `extension/nexus-ai-extension-v0.1.0.zip` (generated outside `extension/dist` with `manifest.json`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` at the ZIP root; see [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for packaging commands)
+- **Checksums:** Verify the SHA-256 digest published on the GitHub Release page against your downloaded archive before extracting.
 
 Verify integrity on Windows PowerShell before extracting:
 ```powershell
-Get-FileHash .\nexus-ai-extension.zip -Algorithm SHA256
+Get-FileHash .\nexus-ai-extension-v0.1.0.zip -Algorithm SHA256
 ```
 
 ---
 
 ## Step-by-Step Installation (Unpacked Mode)
 
-1. **Download the ZIP** (`nexus-ai-extension.zip`) from the GitHub Release page (or `extension/dist/nexus-ai-extension.zip`).
+1. **Download the ZIP** (`nexus-ai-extension-v0.1.0.zip`) from the GitHub Release page (or build it locally via `extension/package.json`).
 2. **Extract the ZIP** into a permanent folder on your computer (for example, `Documents\NexusAI-Extension`). Verify that `manifest.json` is directly inside the extracted folder.
 3. **Open `chrome://extensions/`** in Google Chrome (or Edge / Brave).
 4. **Enable Developer mode** using the toggle in the top-right corner of the page.
 5. **Select Load unpacked** in the top-left toolbar.
 6. **Select the folder containing `manifest.json`** (do not select the ZIP file itself).
 7. **Open Nexus AI** by clicking the Nexus AI icon in your Chrome toolbar (or pinning it via the puzzle-piece Extensions menu) to launch the Side Panel.
-8. **Authenticate and use the application:** Click **Sign In** inside the Side Panel to authenticate via Google OAuth 2.0 + PKCE S256 (note: in unpacked mode on a new machine, Chrome generates a machine-specific extension ID, so Google OAuth redirect URIs and backend `CORS_ORIGINS` must match the installed extension ID; Chrome Web Store distribution provides a fixed, universal extension ID).
+8. **Authenticate and use the application:** Click **Sign In** inside the Side Panel to authenticate via Google OAuth 2.0 (`chrome.identity.launchWebAuthFlow`). Note: Chrome Web Store publication is pending; in unpacked mode on a different machine or folder path, Chrome generates a new extension ID, so Google OAuth redirect URIs (`https://<EXT_ID>.chromiumapp.org/`) and backend `CORS_ORIGINS` (`chrome-extension://<EXT_ID>`) must include that extension ID unless a fixed public `"key"` is used or the extension is installed via the Chrome Web Store.
+
+---
+
+## Known Limitations (v0.1.0)
+
+- Fresh-profile installation has been verified on the same computer; independent multi-machine installation remains unverified.
+- Chrome Web Store publication is pending.
+- ATS alignment scores are internal heuristics for candidate preparation, not official employer ATS scores, and generated application materials require user review.
+- Restricted Chrome internal pages (`chrome://`, `edge://`, `about:`) cannot be automated, and LinkedIn job extraction depends on changing third-party DOM structures.
 
 ---
 

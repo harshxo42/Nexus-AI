@@ -1,6 +1,6 @@
 # Nexus AI — Project Progress & Engineering Log
 
-**Last Updated:** December 4, 2026 — Final Pre-Release Stabilization, Migration Chain Repair & Release Gate Verification Complete
+**Last Updated:** December 6, 2026 — `v0.1.0` Release Documentation, Security Review & Cloud-Only Verification Complete (Baseline Commit `97d5490`)
 
 ---
 
@@ -32,7 +32,7 @@
 | **Phase N** | Final Stabilization, UX Polish & E2E Hardening | ✅ Implemented & Verified | 212 passed, 16 skipped (sandboxed) | Removed global `select-none`, KaTeX/highlight.js rendering, clipboard fallback, SPA Action Space invalidation, LinkedIn split-pane extraction, RAG citation filtering, `NullPool` under pytest |
 | **Phase O** | Release Gate, Migration Chain Repair & Zero-Localhost Build | ✅ Implemented & Verified | **246 passed, 1 skipped** (local) · **9/9 Docker smoke** · **7/7 Postgres** | Opt-in `GEMINI_DIAGNOSTICS_ENABLED`, Gemini error classification, unified `JobContext` + LinkedIn `/jobs/view/` hardening, skill normalization, grounded material validation, Alembic `e1b2c3d4e5f6` + `e831a1f94012` (`uq_job_app_user_url`), JWT-verified `user:{sub}` rate limiting, zero-localhost HTTPS extension ZIP |
 
-**Overall (Developer-Verified Locally on Python 3.14.6): 246 passed, 1 skipped (only optional live Jev `TYPESAFE_API_KEY` test skipped), 0 failed in 151.41s.** Real Gemini generation, SSE streaming, and embedding tests passed locally; 7/7 live PostgreSQL migration & `PostgresSaver` restart tests passed; 9/9 isolated Docker runtime smoke-test stages passed (using `ALLOW_MOCK_IN_PRODUCTION=True` for offline smoke verification). **Remaining Unverified Live/External Checks:** live Jev (`TYPESAFE_API_KEY`), live Render cloud Gemini verification, separate authenticated agent API E2E, independent laptop installation + Google OAuth, and Chrome Web Store publication.
+**Current `v0.1.0` Verified Baseline (Commit `97d5490`):** **288 passed, 4 skipped** (3 live Gemini tests + 1 live Jev integration test), **0 failed**, 17 warnings under `NEXUS_ENV=testing NEXUS_TESTING=1 AI_PROVIDER=mock DECISION_ENGINE=mock`; **GitHub Actions CI #17 passed**; **Production backend:** `https://nexus-ai-backend-us.onrender.com` (Gemini AI + Gemini decision engine, PostgreSQL + Redis healthy); **Gitleaks:** 40 commits scanned, 0 leaks (`exit 0`); **Cloud-only verification (local Docker stopped):** existing-profile Chat, RAG, Agent, Job Copilot, and Tab Management passed, and fresh Chrome profile Google OAuth + summarization + 2 RAG docs + 2 resumes + 1 tracked job passed. *(Historical phase counts in the table below reflect earlier milestone runs.)* **Remaining Limitations:** live Gemini smoke-tested separately; live Jev unverified; fresh profile tested on same machine only; Chrome Web Store publication pending; ATS scores are internal heuristics; older saved resume cards may show legacy experience estimates; restricted `chrome://` pages cannot be automated; LinkedIn extraction depends on changing DOM; Render free-tier cold starts may delay initial requests; generated materials require user review.
 
 ---
 

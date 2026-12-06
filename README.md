@@ -1,6 +1,6 @@
 # Nexus AI — Agentic Browser Copilot
 
-![Tests](https://img.shields.io/badge/tests-246%20passed%20%7C%201%20skipped-brightgreen)
+![Tests](https://img.shields.io/badge/tests-288%20passed%20%7C%204%20skipped-brightgreen)
 ![PostgreSQL](https://img.shields.io/badge/PostgresSaver-Subprocess%20Restart%20Verified-blue)
 ![OAuth](https://img.shields.io/badge/OAuth%202.0-Google%20%2B%20PKCE%20S256-blueviolet)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
@@ -85,8 +85,8 @@ npm run build
 ### Run Tests
 
 ```bash
-python -m pytest backend/tests -v
-# 246 passed, 1 skipped (only optional Jev TYPESAFE_API_KEY test skipped) — local Python 3.14.6 verified
+NEXUS_ENV=testing NEXUS_TESTING=1 AI_PROVIDER=mock DECISION_ENGINE=mock python -m pytest backend/tests -v
+# 288 passed, 4 skipped (3 live Gemini tests + 1 optional live Jev TYPESAFE_API_KEY test), 0 failed
 ```
 
 ## Project Structure
@@ -150,8 +150,10 @@ See [docs/SECURITY.md](docs/SECURITY.md) for the full security design.
   - **Jev Live:** Displays as **Not Configured** until `TYPESAFE_API_KEY` is provided.
   - **Future Live Activation:** Set `DECISION_ENGINE=jev` and `TYPESAFE_API_KEY=<your-typesafe-key>` in backend `.env`, then restart the backend. No extension rebuild or API key exposure in the frontend is required.
 
-> Verified: **Targeted isolation & orchestration suites: 19 passed, 1 skipped (live Jev API test). Installed Chrome Extension Playwright E2E suite: 6 passed. 0 TypeScript errors. Vite production build and `nexus-ai-extension.zip` package verified (zero leaked credentials).** The extension requires a local or self-hosted backend.
+> Verified (`v0.1.0` baseline at commit `97d5490`): **Full backend regression (mock mode): 288 passed, 4 skipped (3 live Gemini + 1 live Jev), 0 failed; GitHub Actions CI #17 passed; Gitleaks 40-commit scan passed (0 leaks, exit code 0); 0 TypeScript errors; Vite production build verified targeting `https://nexus-ai-backend-us.onrender.com`; live cloud-only Chat, RAG, Agent, Job Copilot, Tab Management, and fresh-profile Google OAuth smoke tests passed.**
+>
+> **Known Limitations:** Live Gemini tests were smoke-tested separately rather than in the mock-mode regression; live Jev integration remains unverified; fresh-profile installation was tested on the same machine (independent machine install unverified); Chrome Web Store publication is pending; ATS alignment scores are internal heuristics (not official employer ATS scores); Render free-tier cold starts may delay initial requests.
 
 ## License
 
-MIT
+Licensed under the **MIT License** — Copyright (c) 2026 Harsh Vardhan Singh. See [LICENSE](LICENSE) for full license text and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party software notices.

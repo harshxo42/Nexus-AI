@@ -148,12 +148,12 @@
 | :--- | :--- | :--- |
 | Authentication (OAuth 2.0 / PKCE) | ✅ | RFC 7636 PKCE S256, PyJWT, Alice & Bob dev personas, fail-closed production |
 | Security hardening | ✅ | PII redaction, prompt injection, action whitelist, rate limiting, IDOR defense |
-| Automated backend tests | ✅ | **131 passed, 12 skipped** |
+| Automated backend tests | ✅ | **288 passed, 4 skipped** (mock mode; CI #17 passed) |
 | Docker Compose config | ✅ | PostgreSQL+pgvector, Redis, FastAPI services defined |
-| CI/CD (GitHub Actions) | ✅ | Pipeline configured for automated test runs on push |
-| Observability / logging | ⬜ | Structured logging, metrics, tracing not yet implemented |
-| Backend deployment | ⬜ | Planned: Railway / Render (free tier) |
-| Chrome Web Store submission | ⬜ | Packaging ready; submission needs developer account + privacy policy |
+| CI/CD (GitHub Actions) | ✅ | Pipeline configured and passing (CI #17) |
+| Observability / logging | 🟡 | Structured health/readiness probes and opt-in Gemini diagnostics active |
+| Backend deployment | ✅ | Live on Render US (`https://nexus-ai-backend-us.onrender.com`) |
+| Chrome Web Store submission | ⬜ | Production ZIP packaging documented; store publication pending |
 
 ---
 
@@ -183,7 +183,7 @@
 | Readiness Probe Endpoint | ✅ | `/ready` probe checking PostgreSQL (`SELECT 1`) and Redis connectivity |
 | Hardened Dockerfile | ✅ | Multi-stage build with non-root system user `nexususer` (UID 10001), healthcheck, Alembic migration entrypoint |
 | Chrome MV3 Extension Hardening | ✅ | Centralized `BACKEND_URL` config (`VITE_API_URL`), Google Sign-In UI with setup status detection |
-| Extension Release Packaging | ✅ | `npm run package` generating verified `extension/dist/nexus-ai-extension.zip` |
+| Extension Release Packaging | ✅ | `npm run build:prod` + `Compress-Archive` outside `extension/dist` |
 | Cloud Deployment Documentation | ✅ | Comprehensive multi-cloud guide (`docs/DEPLOYMENT.md`) covering Railway, Render, Fly.io, AWS ECS |
 | Google Cloud Setup Documentation | ✅ | Step-by-step console guide (`docs/GOOGLE_OAUTH_SETUP.md`) |
 | Privacy Policy & Release Checklist | ✅ | Drafted store-ready `docs/PRIVACY_POLICY.md` and `docs/RELEASE_CHECKLIST.md` |
@@ -207,4 +207,4 @@
 | Phase L | Production & Deployment Prep (10B-B) | ✅ Implemented & Verified |
 | Phase M | Final Regression Fix & Release Gate (10B-C) | ✅ Implemented & Verified |
 
-**Test coverage:** 161 passed, 1 skipped backend tests (162 total; only optional Jev live API skipped) · **PostgreSQL:** 4/4 live tests passed (including OS subprocess restart) · **Extension build:** 0 TypeScript errors, 1604 modules transformed · **Playwright E2E:** 11/11 Chromium E2E passing · **Docker:** Python 3.12 non-root image built with `.dockerignore` · **Security:** Cryptographic RS256 Google JWKS verification + HTTPS prod extension guard
+**Current `v0.1.0` Verified Baseline (commit `97d5490`):** **288 passed, 4 skipped** (3 live Gemini + 1 live Jev), **0 failed** in mock-mode regression; GitHub Actions CI #17 passed; **Production backend:** `https://nexus-ai-backend-us.onrender.com` (Gemini AI & decision engine, PostgreSQL + Redis healthy); **Security:** Gitleaks 40-commit scan passed (`0` leaks, exit code `0`), Google OAuth verified on fresh Chrome profile; **Extension build:** 0 TypeScript errors, Vite production build verified.

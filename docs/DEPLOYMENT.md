@@ -86,10 +86,14 @@ Set these exact environment variable names in your cloud provider's secret manag
 Production extension builds **enforce HTTPS** via `extension/src/config.ts` (`VITE_BUILD_ENV=production`) and reject `http://localhost`:
 ```powershell
 cd extension
-$env:VITE_API_URL = "https://<your-deployed-backend-domain>"
+$env:VITE_BUILD_ENV = "production"
+$env:VITE_API_URL = "https://nexus-ai-backend-us.onrender.com"
 npm run build:prod
+Copy-Item ..\LICENSE dist\LICENSE -Force
+Copy-Item ..\THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md -Force
+Compress-Archive -Path dist\* -DestinationPath ..\nexus-ai-extension-v0.1.0.zip -Force
 ```
-Package `extension/dist` into `extension/dist/nexus-ai-extension.zip` for Chrome Web Store upload (see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
+Package `extension/dist` (including `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `manifest.json`) into `nexus-ai-extension-v0.1.0.zip` **outside** `extension/dist` for Chrome Web Store upload or unpacked distribution (see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
 
 ---
 
@@ -119,12 +123,12 @@ Package `extension/dist` into `extension/dist/nexus-ai-extension.zip` for Chrome
   - Startup fails closed (`exit=1`) when Alembic migrations fail.
   - Startup fails closed (`exit=3`) when `AI_PROVIDER=mock` in `NEXUS_ENV=production` (`ALLOW_MOCK_IN_PRODUCTION=False`).
   - Latest isolated production-mode smoke startup passes `/health` (`200`, `environment: "production"`, `ai_provider: "mock"`, `decision_engine: "mock"`, explicitly enabled for offline verification), `/ready` (`200`, `database: "healthy"`, `redis: "healthy"`), and graceful `SIGTERM` shutdown (`exit=0`).
-- **Regression & Secret Scan:**
-  - Full backend pytest regression suite (developer-verified locally on Python 3.14.6): **246 passed, 1 skipped** (only optional live Jev `TYPESAFE_API_KEY` test skipped), **0 failed** in 151.41s.
-  - Real Gemini generation, SSE streaming, and embedding tests passed locally; live PostgreSQL migration & `PostgresSaver` checkpoint tests: **7/7 passed** locally.
-  - Isolated Docker runtime smoke test (`scripts/verify-docker-runtime.ps1`): **all 9 stages passed** (18/18 Docker build, Python 3.12.16, UID/GID `10001`, Alembic head `e831a1f94012`, 11 app tables + 4 `PostgresSaver` tables, `uq_job_app_user_url` using non-destructive `is_duplicate` flagging with 100% original URL preservation, `pgvector`, `/health`, `/ready`, auth 401, container restart persistence, SIGTERM exit 0, 0 secret matches; offline smoke uses `ALLOW_MOCK_IN_PRODUCTION=True`).
-  - **Remaining Live/External Checks:** Live Render Gemini synthesis/streaming, live Jev integration, separate authenticated agent API E2E, independent laptop unpacked install + Google OAuth, and Chrome Web Store publication.
-  - Git history scan completed with two test-string exclusions; final staged secret scan and exclusion review are required before release.
+- **Latest `v0.1.0` Production Verification (`97d5490`):**
+  - **Mock-Mode Backend Regression:** **288 passed, 4 skipped** (3 live Gemini tests + 1 live Jev test), **0 failed**, 17 warnings; GitHub Actions CI #17 passed.
+  - **Production Cloud-Only Verification (`https://nexus-ai-backend-us.onrender.com`, local Docker stopped):** Live Gemini AI & decision engine active, PostgreSQL & Redis healthy; existing-profile Chat, RAG, Agent, Job Copilot, and Tab Management passed; fresh Chrome profile installation and Google OAuth login passed (summarization, 2 RAG docs, 2 resumes, 1 tracked job).
+  - **Secret Hygiene:** Gitleaks 40-commit scan passed (`0` leaks, exit code `0`).
+  - **Historical Milestones:** Earlier local verification included 246 passed / 1 skipped (pre-stabilization), 7/7 PostgreSQL migration & `PostgresSaver` restart tests, and 9/9 isolated Docker runtime smoke stages (`scripts/verify-docker-runtime.ps1`).
+  - **Remaining Limitations:** Live Jev integration remains unverified; fresh-profile install was tested on the same machine (independent machine install unverified); Chrome Web Store publication is pending; Render free-tier cold starts may cause initial delays.
 
 ---
 

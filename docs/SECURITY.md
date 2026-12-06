@@ -242,11 +242,25 @@ The Job Copilot resume parser enforces strict PII sanitization before any extern
 
 | Limitation | Detail |
 |---|---|
-| **Not penetration tested** | No formal security audit has been performed |
-| **Not Chrome Web Store reviewed** | The extension has not been submitted to or reviewed by Google |
-| **Localhost-only in development** | The backend binds to `127.0.0.1:8000` with permissive CORS (`*`); restrict `CORS_ORIGINS` before any public deployment |
-| **Mock provider trust** | `MockProvider` returns static strings; it cannot exhibit real LLM misbehaviour, so injection tests must use a real provider |
+| **Not penetration tested** | No formal third-party penetration test has been performed |
+| **Not Chrome Web Store reviewed** | Extension publication to the Chrome Web Store is pending; `<all_urls>` and `tabs`/`scripting`/`identity` permissions require store review justification |
+| **Automatic Side Panel context refresh** | While the Side Panel is open, `background.js` refreshes `GET_PAGE_CONTEXT` on active tab changes (excluding `chrome://` and OAuth URLs); cloud transmission and `EXTRACT_JOB_DETAILS` remain user-triggered |
+| **Localhost-only in development** | The backend binds to `127.0.0.1:8000` in dev; production restricts `CORS_ORIGINS` to configured origins |
+| **Mock provider in CI/offline tests** | Mock-mode regression (`288 passed, 4 skipped`) skips 3 live Gemini tests and 1 live Jev test; live Gemini was separately smoke-tested against `https://nexus-ai-backend-us.onrender.com` |
 | **Pattern-based injection detection** | Heuristic only; a sufficiently crafted adversarial page could evade detection |
-| **Google OAuth pending** | Local `nexus-local-auth` dev personas (Alice & Bob) are the only active provider; Google OAuth is wired but not production-activated |
-| **Jev live integration pending** | `TYPESAFE_API_KEY` not configured; Jev adapter falls back to deterministic mock. Live calls require key from `https://typesafe.ai` |
-| **Live PostgreSQL & Redis Verified** | PostgresSaver restart & cancellation recovery fully verified on real PostgreSQL container |
+| **Google OAuth live in production** | Live Google OAuth 2.0 + `chrome.identity.launchWebAuthFlow` verified on production (`https://nexus-ai-backend-us.onrender.com`); unpacked installs on new machines require matching extension ID / redirect URI |
+| **Jev live integration pending** | `TYPESAFE_API_KEY` not configured; live Jev integration remains unverified |
+| **Live PostgreSQL & Redis Verified** | Production PostgreSQL and Redis healthy; `PostgresSaver` restart & cancellation recovery verified |
+
+---
+
+## Dependency Security Risk Acceptance (`v0.1.0` — `GHSA-238p-pmpm-9mq7`)
+
+- **Advisory & Scope:** `npm audit` and `npm audit --omit=dev` report **4 low-severity findings** associated with KaTeX advisory **`GHSA-238p-pmpm-9mq7`** (read-side prototype pollution gadget affecting `katex >= 0.11.0 < 0.18.2`, patched in `0.18.2`).
+- **Installed Versions:** Direct dependency `katex@0.19.1` is already patched, while `rehype-katex@7.0.1` and `remark-math@6.0.0` → `micromark-extension-math@3.1.0` specify `"katex": "^0.16.0"`, resolving nested `katex@0.16.47`.
+- **Existing Rendering Safeguards (`extension/src/sidepanel/components/MarkdownRenderer.tsx`):**
+  - `rehypeKatex` uses default options (`trust` is not enabled, defaulting to `false`).
+  - Neither `rehype-raw` nor `dangerouslySetInnerHTML` is used anywhere in `extension/src/`.
+  - Custom `<a>` rendering enforces `SAFE_URL_REGEX = /^https?:\/\//i` and renders non-HTTP(S) links as inert `<span>` elements.
+  - No `Object.prototype`, `__proto__`, or `constructor.prototype` manipulation patterns were identified in `extension/src/`.
+- **Risk Acceptance & Limitations:** While no prototype pollution vector has been identified in the extension codebase, non-exploitability cannot be unconditionally guaranteed. Remediation is deferred for `v0.1.0` (rather than forcing an untested `npm` override) and scheduled for future dependency compatibility testing (`overrides` or upstream `rehype-katex` / `micromark-extension-math` updates supporting `katex >= 0.18.2`). Note: live `npm audit` registry verification could not run in the offline sandbox environment; triage is based on the baseline `npm audit` results and local `node_modules` inspection.

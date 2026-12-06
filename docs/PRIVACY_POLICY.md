@@ -1,6 +1,6 @@
 # Nexus AI — Privacy Policy
 
-*Last updated: November 2026*
+*Last updated: December 2026*
 
 Nexus AI ("Nexus AI", "we", "our") is committed to protecting your privacy and ensuring you have complete transparency and control over your data. This Privacy Policy details our data practices for the **Nexus AI Chrome Extension** and **Nexus AI Backend Service**.
 
@@ -24,7 +24,7 @@ Nexus AI ("Nexus AI", "we", "our") is committed to protecting your privacy and e
 ### B. Information Processed by the Backend Service
 - **User Profile**: Basic account details (name, email, profile picture) provided via OAuth 2.0 (Google or local identity provider).
 - **Resumes & Application Data**: Resume documents uploaded by you for Job Copilot ATS scoring and keyword extraction. SSNs and 16-digit payment-card patterns are masked prior to storage, while contact details (name, email, phone) are preserved so you can generate tailored application materials. Text is parsed into vector embeddings stored in your private PostgreSQL pgvector database.
-- **Webpage Context**: Page titles, visible text, and interactive element metadata extracted exclusively when you interact with the Nexus AI side panel on an active tab. Regex-based PII redaction (email, phone, SSN, card, API key patterns) runs before transmitting webpage text to external LLM providers.
+- **Webpage Context (Automatic vs. User-Triggered Behavior)**: The content script (`content.js`) loads at `document_idle` on `<all_urls>` to support page context inspection and user-approved actions. When the Nexus AI Side Panel is open, tab activation and page-load listeners automatically refresh the local Side Panel context summary (`GET_PAGE_CONTEXT`: title, URL, domain, headings, and visible text excerpt) on non-restricted tabs (explicitly excluding `chrome://`, `chrome-extension://`, `edge://`, `about:`, `accounts.google.com`, `.chromiumapp.org`, `/auth/callback`, and `/oauth2/`). **Transmission of webpage text, job descriptions, or RAG documents to the backend cloud API occurs only when you explicitly trigger an action** (such as Chat/Summarize, Save to Memory, Scan Active Tab, ATS Match, Material Generation, or Agent execution). Regex-based PII redaction (email, phone, SSN, card, API key patterns) runs before transmitting webpage text to external LLM providers.
 
 ---
 
@@ -40,13 +40,15 @@ AI processing is powered by **Google Gemini** or configured private local models
 
 ## 4. Permissions Used by the Chrome Extension
 
-The extension requests only the minimum permissions required for operation:
+The extension requests the following permissions in `extension/public/manifest.json`:
 - `sidePanel`: Displays the Nexus AI workspace interface adjacent to your browsing tabs.
-- `activeTab` & `tabs`: Reads the URL and title of the active tab to provide contextual research assistance.
-- `storage`: Preserves your preferences and session tokens locally.
-- `scripting`: Gathers DOM elements from the active tab for grounded reasoning and action execution.
-- `tabGroups`: Organizes related research tabs upon user request.
-- `identity`: Launches secure OAuth 2.0 authentication flows (`chrome.identity.launchWebAuthFlow`) when signing in with Google.
+- `activeTab`: Grants temporary access to the active tab when you invoke extension actions.
+- `tabs`: Reads the URL and title of normal-window tabs to refresh the Side Panel context and support domain-based tab grouping.
+- `storage`: Preserves your local preferences (`settings`, `workspaces`) and session state in `chrome.storage.local`.
+- `scripting`: Injects content scripts into non-restricted active tabs when needed if not yet attached.
+- `tabGroups`: Organizes related research tabs into Chrome tab groups upon user request.
+- `identity`: Launches isolated OAuth 2.0 authentication popups (`chrome.identity.launchWebAuthFlow`) when signing in with Google.
+- `<all_urls>` host permissions & content-script matching: Enables Nexus AI to function as a general-purpose browser copilot across arbitrary user-visited websites, ATS portals, and documentation pages. Restricted browser internal pages (`chrome://`, `edge://`, `about:`) and OAuth authentication URLs are excluded in the background router. All extension JavaScript and CSS are bundled locally (zero remote-hosted executable code).
 
 ---
 

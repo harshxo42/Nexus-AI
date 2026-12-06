@@ -2,21 +2,24 @@
 
 ---
 
-## 1. GitHub Release Notes Draft (`v0.1.0-rc1`)
+## 1. GitHub Release Notes (`v0.1.0`)
 
 ### Highlights
-- **Zero-Local-Dependency Production Extension:** Built with `VITE_BUILD_ENV=production` targeting the HTTPS Render backend (`https://nexus-ai-backend-aaja.onrender.com`), with zero `localhost` references in production assets.
-- **Unified `JobContext` & Hardened LinkedIn Extraction:** Dedicated `JobContext` single source of truth across Match & ATS, Grounded Material Generation, and Application Tracker; strips LinkedIn Apply/Save buttons, Premium promos, applicant counts, hiring insights, and follower counts.
-- **Skill Normalization & Grounded Materials:** Canonicalizes AI/ML, GenAI, LLM, RAG, PostgreSQL/pgvector, LangChain/LangGraph, REST API, and CI/CD aliases without double-counting; enforces strictly grounded cover letters, recruiter outreach, hiring manager pitches, Q&A, and interview prep with zero fabricated uptime/SLA claims.
-- **Security & Cost Controls:** PKCE S256 OAuth 2.0 + rotating JWT refresh tokens, strict per-user database isolation, Redis/in-memory rate limiting across `/auth`, `/context`, `/jobs`, `/agent`, and `/rag`, and non-blocking opt-in `GEMINI_DIAGNOSTICS_ENABLED`.
+- **Zero-Local-Dependency Production Extension:** Built with `VITE_BUILD_ENV=production` targeting the HTTPS US Render backend (`https://nexus-ai-backend-us.onrender.com`), with zero `localhost` references in production assets.
+- **Unified `JobContext` & Hardened LinkedIn Extraction:** Dedicated `JobContext` single source of truth across Match & ATS, Grounded Material Generation, and Application Tracker; strips LinkedIn Apply/Save buttons, Premium promos, applicant counts, hiring insights, and follower counts; rejects UI controls/pills as job titles and surfaces header vs. description workplace conflicts.
+- **Skill Normalization & Grounded Materials:** Canonicalizes AI/ML, GenAI, LLM, RAG, PostgreSQL/pgvector, LangChain/LangGraph, REST API, DSA, OOP, and CI/CD aliases without double-counting; supports alternative requirement groups (`OR`/`/`); enforces strictly grounded cover letters, recruiter outreach, hiring manager pitches, Q&A, and interview prep with zero fabricated uptime/SLA claims or invented signatures.
+- **Security & Cost Controls:** Google OAuth 2.0 + rotating JWT refresh tokens, strict per-user database isolation, Redis/in-memory rate limiting across `/auth`, `/context`, `/jobs`, `/agent`, and `/rag`, and non-blocking opt-in `GEMINI_DIAGNOSTICS_ENABLED`.
 
 ### Asset Verification
-- File: `nexus-ai-extension.zip` (`1,169,241` bytes)
-- SHA-256: `D42989F2F26654EC87195CBC9BAB58521EBC4C34D896A1AA09F5D15FA6F03AD6`
+- File: `nexus-ai-extension-v0.1.0.zip` (generated outside `extension/dist` with `manifest.json` at ZIP root)
+- Size & SHA-256: Record actual output of `(Get-Item .\nexus-ai-extension-v0.1.0.zip).Length` and `Get-FileHash .\nexus-ai-extension-v0.1.0.zip -Algorithm SHA256` at release packaging time.
 
-### Verification Scope (`v0.1.0-rc1`)
-- **Locally Verified (Python 3.14.6):** 246 passed, 1 skipped (live Jev `TYPESAFE_API_KEY`), 0 failed; real Gemini generation/SSE streaming/embedding tests passed locally; 7/7 live PostgreSQL migration & `PostgresSaver` restart tests passed; 9/9 isolated Docker smoke-test stages passed (offline mock AI mode).
-- **Pending Live Cloud / External Verification:** Live Render Gemini synthesis/streaming, live Jev integration, separate authenticated agent API E2E, independent machine unpacked install + Google OAuth, and Chrome Web Store publication.
+### Verification Scope (`v0.1.0` at commit `97d5490`)
+- **Automated Regression (Mock Mode):** `288 passed, 4 skipped` (3 live Gemini tests + 1 live Jev integration test), `0 failed`, `17 warnings` under `NEXUS_ENV=testing`, `NEXUS_TESTING=1`, `AI_PROVIDER=mock`, `DECISION_ENGINE=mock`; GitHub Actions CI #17 passed; Gitleaks 40-commit scan passed (`0` leaks, exit code `0`).
+- **Live Cloud-Only Verification (Local Docker Stopped):** Existing-profile Chat, RAG, Agent, Job Copilot, and Tab Management passed against `https://nexus-ai-backend-us.onrender.com` (Gemini AI + Gemini decision engine, PostgreSQL + Redis healthy); fresh Chrome profile installation and Google OAuth login passed (summarization, 2 RAG documents, 2 resume profiles, 1 tracked job). Live Gemini functionality was separately smoke-tested.
+- **Dependency Security Risk Acceptance (`GHSA-238p-pmpm-9mq7`):** `npm audit` / `npm audit --omit=dev` report 4 low-severity findings for nested `katex@0.16.47` (resolved by `rehype-katex@7.0.1` and `remark-math@6.0.0` → `micromark-extension-math@3.1.0` via `^0.16.0`), while direct `katex@0.19.1` is patched. `MarkdownRenderer.tsx` uses default `rehypeKatex` (`trust` disabled), no `rehype-raw` or `dangerouslySetInnerHTML`, and strict `https?://` link filtering, with no identified prototype pollution vector (without claiming guaranteed non-exploitability). Remediation is deferred to a post-`v0.1.0` compatibility test cycle; offline sandbox audit could not query `registry.npmjs.org` live.
+- **Known Limitations:** Live Jev integration remains unverified; fresh-profile installation was tested on the same computer (independent machine installation unverified); Chrome Web Store publication is pending; ATS alignment scores are internal heuristics (not official employer ATS scores); older saved resume cards may display legacy experience estimates; restricted Chrome internal pages cannot be automated; LinkedIn extraction depends on changing webpage structures; Render free-tier cold starts may cause delays; generated materials require user review.
+- **License & Third-Party Notices:** MIT License (`LICENSE`) and `THIRD_PARTY_NOTICES.md` (both included at the root of the distributed extension ZIP).
 
 ---
 

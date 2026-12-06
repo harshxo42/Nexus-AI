@@ -33,15 +33,15 @@ Nexus AI is a production-oriented Chrome extension (Manifest V3) + FastAPI backe
 | Containerization | Docker Compose (PostgreSQL+pgvector, Redis, FastAPI) | ✅ Containers Running & Healthy |
 | Database | PostgreSQL 16 + pgvector (0.8.7), SQLite fallback (live verified) | ✅ Schema & Migrations Live Tested |
 | Cache | Redis 7 (alpine) | ✅ Live Ping (PONG) Verified |
-| Test Suite | pytest — 148 tests total: **133 passed, 15 skipped** offline | ✅ Implemented & Verified |
-| Playwright E2E | Real Chromium browser tests (installed MV3 bundle + content script) | ✅ 7/7 Passed (real DOM actions, auth UI, & MV3 service worker) |
-| CI/CD | GitHub Actions | ✅ Implemented & Verified |
-| Real LLM API Calls | Gemini (verified live); OpenAI (wired, needs key) | ✅ Gemini Live Verified |
+| Test Suite | pytest — **288 passed, 4 skipped, 0 failed** (mock-mode `v0.1.0` baseline at `97d5490`; historical milestone counts below preserved as historical) | ✅ Implemented & Verified |
+| Playwright E2E | Real Chromium browser tests (installed MV3 bundle + content script) | ✅ Passed (real DOM actions, auth UI, extraction & MV3 service worker) |
+| CI/CD | GitHub Actions (CI #17 passed) | ✅ Implemented & Verified |
+| Real LLM API Calls | Gemini (verified live on Render US); OpenAI (wired, needs key) | ✅ Gemini Live Verified |
 | pgvector Semantic Search | Real 768-dim embeddings + pgvector HNSW cosine index | ✅ Implemented & Verified |
 | Source-Grounded RAG Q&A | Grounded synthesis with [Source X] citations & injection defense | ✅ Implemented & Verified |
-| OAuth 2.0 / PKCE | RFC 7636 PKCE S256, PyJWT, token rotation & replay defense | ✅ Implemented & Verified |
+| OAuth 2.0 / PKCE | Google OAuth 2.0 + PyJWT, token rotation & replay defense | ✅ Implemented & Verified |
 | Multi-User Isolation | User-bound foreign keys, anti-IDOR checks, user-scoped threads | ✅ Implemented & Verified |
-| Cloud Deployment | Railway / Render | ⬜ Planned |
+| Cloud Deployment | Render US (`https://nexus-ai-backend-us.onrender.com`) + PostgreSQL & Redis | ✅ Deployed & Healthy |
 | Cloud Deployment | Railway / Render | ⬜ Planned |
 | Chrome Web Store | Extension submission | ⬜ Planned |
 
