@@ -1,7 +1,8 @@
 import re
 import io
 import logging
-from typing import Dict, List, Any, Optional, Set
+from typing import Dict, List, Any, Optional, Set, Tuple
+from datetime import datetime
 import pypdf
 import docx
 
@@ -13,23 +14,65 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
 # Canonical skill aliases -> normalized single token (prevents double-counting)
 SKILL_ALIASES: Dict[str, str] = {
     "postgres": "postgresql",
+    "postgresql": "postgresql",
     "k8s": "kubernetes",
+    "kubernetes": "kubernetes",
     "tailwind": "tailwind css",
+    "tailwind css": "tailwind css",
     "retrieval augmented generation": "rag",
+    "rag": "rag",
     "generative ai": "genai",
+    "genai": "genai",
     "llms": "llm",
+    "llm": "llm",
     "large language model": "llm",
     "large language models": "llm",
     "golang": "go",
+    "go": "go",
+    "rest api": "rest api",
+    "rest apis": "rest api",
+    "rest-api": "rest api",
+    "restful": "rest api",
     "restful api": "rest api",
     "restful apis": "rest api",
-    "rest apis": "rest api",
     "ai/ml": "machine learning",
     "ml": "machine learning",
+    "machine learning": "machine learning",
     "artificial intelligence": "ai",
+    "ai": "ai",
     "natural language processing": "nlp",
+    "nlp": "nlp",
     "vector database": "vector db",
     "vector databases": "vector db",
+    "vector db": "vector db",
+    "cicd": "ci/cd",
+    "ci/cd": "ci/cd",
+    "continuous integration": "ci/cd",
+    "continuous delivery": "ci/cd",
+    "continuous integration and delivery": "ci/cd",
+    "continuous integration/continuous delivery": "ci/cd",
+    "oop": "oop",
+    "oops": "oop",
+    "object-oriented programming": "oop",
+    "object oriented programming": "oop",
+    "dsa": "dsa",
+    "data structures and algorithms": "dsa",
+    "data structures & algorithms": "dsa",
+    "algorithms and data structures": "dsa",
+    "google cloud": "gcp",
+    "google cloud platform": "gcp",
+    "gcp": "gcp",
+    "amazon web services": "aws",
+    "aws": "aws",
+    "microsoft azure": "azure",
+    "azure": "azure",
+    "nodejs": "node.js",
+    "node.js": "node.js",
+    "nextjs": "next.js",
+    "next.js": "next.js",
+    "reactjs": "react",
+    "react.js": "react",
+    "react": "react",
 }
 
 # Comprehensive technology skill taxonomy
@@ -39,9 +82,9 @@ TECH_SKILLS_TAXONOMY = {
         "ruby", "php", "swift", "kotlin", "scala", "sql", "bash", "shell", "html", "css"
     },
     "frameworks": {
-        "react", "next.js", "vue", "angular", "fastapi", "flask", "django", "express",
-        "node.js", "nestjs", "spring boot", "tailwind css", "tailwind", "redux", "graphql",
-        "rest api", "restful api", "restful apis", "rest apis",
+        "react", "reactjs", "react.js", "next.js", "nextjs", "vue", "angular", "fastapi", "flask", "django", "express",
+        "node.js", "nodejs", "nestjs", "spring boot", "tailwind css", "tailwind", "redux", "graphql",
+        "rest api", "rest apis", "rest-api", "restful", "restful api", "restful apis",
         "langchain", "langgraph", "pytorch", "tensorflow", "scikit-learn", "pandas", "numpy"
     },
     "ai_ml": {
@@ -56,13 +99,17 @@ TECH_SKILLS_TAXONOMY = {
         "neo4j", "snowflake", "bigquery"
     },
     "devops_cloud": {
-        "docker", "kubernetes", "k8s", "aws", "gcp", "azure", "terraform", "ci/cd",
+        "docker", "kubernetes", "k8s", "aws", "amazon web services", "gcp", "google cloud", "google cloud platform",
+        "azure", "microsoft azure", "terraform", "ci/cd", "cicd", "continuous integration", "continuous delivery",
+        "continuous integration and delivery", "continuous integration/continuous delivery",
         "github actions", "gitlab ci", "jenkins", "helm", "linux", "nginx", "prometheus",
         "grafana", "opentelemetry"
     },
     "concepts": {
-        "microservices", "system design", "data structures", "algorithms", "rag",
-        "retrieval augmented generation", "agentic workflows", "distributed systems",
+        "microservices", "system design", "data structures", "algorithms", "dsa",
+        "data structures and algorithms", "data structures & algorithms", "algorithms and data structures",
+        "oop", "oops", "object-oriented programming", "object oriented programming",
+        "rag", "retrieval augmented generation", "agentic workflows", "distributed systems",
         "event driven architecture", "chrome extension", "manifest v3", "web scraping"
     }
 }
@@ -173,17 +220,41 @@ class ResumeParser:
 
         links = re.findall(r"(?:https?://)?(?:www\.)?(?:github\.com|linkedin\.com)/[A-Za-z0-9_-]+", text, re.IGNORECASE)
 
-        # Candidate Name heuristic
+        # Candidate Name heuristic (NEVER fall back to resume filename / display label)
+        _NON_NAME_HEADERS = {
+            "resume", "curriculum vitae", "cv", "summary", "profile", "skills",
+            "technical skills", "experience", "work experience", "education",
+            "projects", "personal projects", "certifications", "contact",
+        }
+        _ROLE_MODIFIERS = {
+            "backend", "frontend", "fullstack", "full-stack", "software", "senior", "junior",
+            "lead", "principal", "staff", "associate", "python", "java", "ai", "ml",
+            "data", "cloud", "devops", "web", "mobile", "systems", "platform",
+        }
+        _ROLE_WORDS = {
+            "developer", "engineer", "architect", "scientist", "analyst",
+            "manager", "intern", "student",
+        }
         candidate_name = None
-        for line in lines[:5]:
-            if line.lower() not in {"resume", "curriculum vitae", "cv"} and len(line.split()) in {2, 3, 4}:
-                if not re.search(r"[@|:|/|\\|0-9]", line):
-                    candidate_name = line
-                    break
-        if not candidate_name:
-            candidate_name = filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
+        for line in lines[:6]:
+            low = line.lower().strip()
+            words = line.split()
+            is_role_heading = (
+                words[0].lower().strip(",.-") in _ROLE_MODIFIERS
+                and any(w.lower().strip(",.-") in _ROLE_WORDS for w in words)
+            ) if words else True
+            if (
+                low not in _NON_NAME_HEADERS
+                and len(words) in {2, 3, 4}
+                and not re.search(r"[@|:|/|\\|0-9]", line)
+                and not is_role_heading
+                and all(re.match(r"^[A-Za-z][A-Za-z'.-]*$", w) for w in words)
+            ):
+                candidate_name = line
+                break
+        candidate_name_source = "resume" if candidate_name else "unavailable"
 
-        # 2. Education extraction
+        # 2. Education extraction (distinguish ongoing vs completed degrees)
         education_records = []
         degree_patterns = [
             (r"(?:Bachelor of Science|Bachelor of Arts|B\.S\.|B\.A\.|B\.Tech|B\.E\.)[^\n,]*", "Bachelor's"),
@@ -191,38 +262,50 @@ class ResumeParser:
             (r"(?:Doctor of Philosophy|Ph\.D\.|PhD)[^\n,]*", "Ph.D."),
             (r"(?:Associate of Science|Associate Degree|A\.S\.)[^\n,]*", "Associate's"),
         ]
+        current_year = datetime.now().year
         years_found = [int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", text)]
         max_grad_year = max(years_found) if years_found else None
 
         for pattern, degree_level in degree_patterns:
             matches = re.finditer(pattern, text, re.IGNORECASE)
             for m in matches:
-                surrounding = text[max(0, m.start() - 30): min(len(text), m.end() + 100)]
-                grad_year_match = re.search(r"\b(19\d{2}|20\d{2})\b", surrounding)
-                grad_year = int(grad_year_match.group(0)) if grad_year_match else max_grad_year
+                surrounding = text[max(0, m.start() - 40): min(len(text), m.end() + 120)]
+                grad_years = [int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", surrounding)]
+                grad_year = max(grad_years) if grad_years else max_grad_year
+                is_ongoing = bool(
+                    re.search(r"\b(expected|pursuing|graduating|ongoing|present|current)\b", surrounding, re.IGNORECASE)
+                    or (grad_year is not None and grad_year > current_year)
+                )
+                status = "ongoing" if is_ongoing else ("completed" if grad_year is not None else "unknown")
                 education_records.append({
                     "degree": m.group(0).strip(),
                     "level": degree_level,
                     "graduation_year": grad_year,
+                    "status": status,
+                    "is_ongoing": is_ongoing,
                 })
 
         # 3. Skills extraction
         found_skills = cls.extract_skills(text)
 
-        # 4. Experience & Total Years Calculation
-        years_experience = cls.calculate_years_experience(text)
+        # 4. Experience & Total Years Calculation (separate full-time, internship, freelance, education, projects)
+        exp_breakdown = cls.analyze_experience(text, education_records)
         experience_bullets = cls.extract_bullet_points(text)
         projects = cls.extract_projects(text)
 
         return {
             "candidate_name": candidate_name,
+            "candidate_name_source": candidate_name_source,
             "email": email,
             "phone": phone,
-            "links": list(set(links)),
+            "links": sorted(list(set(links))),
             "skills": found_skills,
             "skills_by_category": cls.categorize_skills(found_skills),
             "education": education_records,
-            "estimated_years_experience": years_experience,
+            "estimated_years_experience": exp_breakdown["estimated_years_experience"],
+            "professional_years_experience": exp_breakdown["professional_years_experience"],
+            "internship_months": exp_breakdown["internship_months"],
+            "experience_status": exp_breakdown["experience_status"],
             "bullet_points": experience_bullets[:15],
             "projects": projects[:8],
         }
@@ -241,9 +324,18 @@ class ResumeParser:
         text_lower = text.lower()
         found = set()
         for skill in ALL_TECH_SKILLS:
-            pattern = rf"(?<!\w){re.escape(skill)}(?!\w)"
+            if skill in ("c++", "c#"):
+                pattern = rf"(?<!\w){re.escape(skill)}(?=\s|,|;|\.|$|/|\))"
+            else:
+                pattern = rf"(?<!\w){re.escape(skill)}(?!\w)"
             if re.search(pattern, text_lower):
-                found.add(cls.normalize_skill(skill))
+                norm = cls.normalize_skill(skill)
+                found.add(norm)
+                if norm == "dsa":
+                    found.add("data structures")
+                    found.add("algorithms")
+        if "data structures" in found and "algorithms" in found:
+            found.add("dsa")
         return sorted(list(found))
 
     @classmethod
@@ -255,36 +347,148 @@ class ResumeParser:
                     categorized[cat].append(skill)
         return categorized
 
+    _MONTH_MAP = {
+        "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+        "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+        "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+        "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+    }
+
     @classmethod
-    def calculate_years_experience(cls, text: str) -> float:
-        """Estimate total years of experience using date ranges or explicit statements."""
-        explicit_match = re.search(r"(\d+(?:\.\d+)?)\+?\s*years?(?:\s+of)?\s+experience", text, re.IGNORECASE)
+    def _parse_month_year(cls, token: str, is_end: bool = False) -> Optional[int]:
+        t = (token or "").strip().lower()
+        now = datetime.now()
+        if t in {"present", "current", "now"}:
+            return now.year * 12 + now.month
+        m_mon = re.match(r"^([a-z]{3,9})\s+(\d{4})$", t)
+        if m_mon and m_mon.group(1) in cls._MONTH_MAP:
+            return int(m_mon.group(2)) * 12 + cls._MONTH_MAP[m_mon.group(1)]
+        m_slash = re.match(r"^(\d{1,2})/(\d{4})$", t)
+        if m_slash:
+            return int(m_slash.group(2)) * 12 + min(12, max(1, int(m_slash.group(1))))
+        m_yr = re.match(r"^(\d{4})$", t)
+        if m_yr:
+            yr = int(m_yr.group(1))
+            return yr * 12 + (12 if is_end else 1)
+        return None
+
+    @staticmethod
+    def _merge_intervals_months(intervals: List[Tuple[int, int]]) -> int:
+        if not intervals:
+            return 0
+        sorted_ivs = sorted(intervals)
+        merged: List[List[int]] = [[sorted_ivs[0][0], sorted_ivs[0][1]]]
+        for start, end in sorted_ivs[1:]:
+            if start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return sum(max(0, end - start) for start, end in merged)
+
+    @classmethod
+    def analyze_experience(
+        cls,
+        text: str,
+        education_records: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Separate professional full-time/freelance experience from internships,
+        academic/personal projects, and education dates, merging overlapping periods.
+        """
+        explicit_match = re.search(r"(\d+(?:\.\d+)?)\+?\s*years?(?:\s+of)?(?:\s+professional|\s+industry|\s+work)?\s+experience", text, re.IGNORECASE)
         if explicit_match:
             try:
-                return float(explicit_match.group(1))
+                yrs = float(explicit_match.group(1))
+                return {
+                    "professional_years_experience": yrs,
+                    "estimated_years_experience": yrs,
+                    "internship_months": 0,
+                    "experience_status": "determined",
+                }
             except ValueError:
                 pass
 
-        # Parse year ranges outside Education section when possible
-        exp_text = text
-        edu_split = re.split(r"\b(?:education|academic background)\b", text, maxsplit=1, flags=re.IGNORECASE)
-        if len(edu_split) > 1 and re.search(r"\b(?:experience|employment|internship|work history)\b", edu_split[0], re.IGNORECASE):
-            exp_text = edu_split[0]
+        # Partition lines by section so Education / Projects / Certifications dates are NEVER counted as employment
+        section = "preamble"
+        pro_intervals: List[Tuple[int, int]] = []
+        intern_intervals: List[Tuple[int, int]] = []
 
-        ranges = re.findall(r"\b(20\d{2}|19\d{2})\s*[-–—to]+\s*(20\d{2}|present|current)\b", exp_text, re.IGNORECASE)
-        total_months = 0
-        current_year = 2026
-        for start_str, end_str in ranges:
-            start_yr = int(start_str)
-            end_yr = current_year if end_str.lower() in {"present", "current"} else int(end_str)
-            diff = max(0, end_yr - start_yr)
-            total_months += diff * 12
+        date_range_re = re.compile(
+            r"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}/\d{4}|(?:19|20)\d{2})"
+            r"\s*[-–—to]+\s*"
+            r"((?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{1,2}/\d{4}|(?:19|20)\d{2}|present|current|now)",
+            re.IGNORECASE,
+        )
 
-        if total_months > 0:
-            return round(min(total_months / 12.0, 25.0), 1)
-        if re.search(r"\b(b\.?tech|bachelor|student|undergraduate|fresher|fresh graduate|intern)\b", text, re.IGNORECASE):
-            return 0.5
-        return 1.0
+        current_role_is_intern = False
+        for raw_line in text.split("\n"):
+            line = raw_line.strip()
+            if not line:
+                continue
+            low = line.lower()
+
+            if re.match(r"^(?:work\s+experience|professional\s+experience|experience|employment|work\s+history)\b[:\s]*$", low):
+                section = "experience"
+                current_role_is_intern = False
+                continue
+            if re.match(r"^(?:internships?)\b[:\s]*$", low):
+                section = "internships"
+                current_role_is_intern = True
+                continue
+            if re.match(r"^(?:education|academic\s+background|projects|personal\s+projects|academic\s+projects|technical\s+projects|key\s+projects|skills|certifications|awards)\b", low):
+                section = "excluded"
+                current_role_is_intern = False
+                continue
+
+            if section in ("experience", "internships"):
+                if re.search(r"\b(intern|internship|trainee|co-op)\b", low):
+                    current_role_is_intern = True
+                elif not re.match(r"^[\*\-•▪►]", line) and not date_range_re.search(line):
+                    # New non-intern role header resets intern flag
+                    if len(line.split()) <= 10:
+                        current_role_is_intern = False
+
+                for m in date_range_re.finditer(line):
+                    s = cls._parse_month_year(m.group(1), is_end=False)
+                    e = cls._parse_month_year(m.group(2), is_end=True)
+                    if s is not None and e is not None and e >= s:
+                        if section == "internships" or current_role_is_intern or re.search(r"\b(intern|internship|trainee|co-op)\b", low):
+                            intern_intervals.append((s, e))
+                        else:
+                            pro_intervals.append((s, e))
+
+        pro_months = cls._merge_intervals_months(pro_intervals)
+        intern_months = cls._merge_intervals_months(intern_intervals)
+
+        if pro_months > 0:
+            pro_years = round(min(pro_months / 12.0, 25.0), 1)
+            return {
+                "professional_years_experience": pro_years,
+                "estimated_years_experience": pro_years,
+                "internship_months": intern_months,
+                "experience_status": "determined",
+            }
+
+        has_ongoing_edu = any(e.get("is_ongoing") for e in (education_records or []))
+        if has_ongoing_edu or intern_months > 0 or re.search(r"\b(fresher|fresh\s+graduate|undergraduate|student|pursuing|graduating)\b", text, re.IGNORECASE):
+            return {
+                "professional_years_experience": 0.0,
+                "estimated_years_experience": 0.0,
+                "internship_months": intern_months,
+                "experience_status": "fresher_or_student",
+            }
+
+        return {
+            "professional_years_experience": None,
+            "estimated_years_experience": None,
+            "internship_months": 0,
+            "experience_status": "unknown",
+        }
+
+    @classmethod
+    def calculate_years_experience(cls, text: str) -> Optional[float]:
+        """Estimate total professional years of experience without counting education/project dates."""
+        return cls.analyze_experience(text)["estimated_years_experience"]
 
     @classmethod
     def extract_bullet_points(cls, text: str) -> List[str]:

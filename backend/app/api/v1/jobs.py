@@ -148,10 +148,12 @@ async def upload_resume(
     resume_name = name or parsed_doc["parsed_data"].get("candidate_name") or file.filename.rsplit(".", 1)[0]
 
     # Compute embedding vector for semantic search
+    exp_val = parsed_doc["parsed_data"].get("estimated_years_experience")
+    exp_text = f"{exp_val} years" if exp_val is not None else "experience unspecified"
     embed_text = (
         f"Resume: {resume_name}. Category: {category}. "
         f"Skills: {', '.join(parsed_doc['parsed_data'].get('skills', []))}. "
-        f"Experience: {parsed_doc['parsed_data'].get('estimated_years_experience', 2)} years."
+        f"Experience: {exp_text}."
     )
     vec = _get_embedding_provider().embed_query(embed_text)
 
@@ -252,6 +254,22 @@ async def extract_job_details(req: JobExtractRequest):
     return details
 
 
+def _resolve_resume_parsed_data(resume: Any) -> Dict[str, Any]:
+    """
+    Safely upgrade legacy stored resume parsed_data in memory using raw_text
+    without destructively mutating persisted user records.
+    """
+    parsed = dict(getattr(resume, "parsed_data", None) or {})
+    raw_text = getattr(resume, "raw_text", None)
+    if raw_text and ("experience_status" not in parsed or "candidate_name_source" not in parsed):
+        try:
+            refreshed = ResumeParser.extract_entities(raw_text, getattr(resume, "filename", "resume.txt"))
+            return {**parsed, **refreshed}
+        except Exception:
+            pass
+    return parsed
+
+
 @router.post("/match")
 async def match_job(
     req: JobMatchRequest,
@@ -282,7 +300,7 @@ async def match_job(
         resume = await get_resume(db, resume_id=req.resumeId, user_id=effective_user.id)
         if not resume:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specified resume not found.")
-        match_result = hybrid_matcher.match_resume_to_job(resume.parsed_data, jd_data)
+        match_result = hybrid_matcher.match_resume_to_job(_resolve_resume_parsed_data(resume), jd_data)
         match_result["resume_id"] = resume.id
         match_result["resume_name"] = resume.name
         match_result["resume_category"] = resume.category
@@ -306,7 +324,7 @@ async def match_job(
             "id": r.id,
             "name": r.name,
             "category": r.category,
-            "parsed_data": r.parsed_data,
+            "parsed_data": _resolve_resume_parsed_data(r),
         }
         for r in user_resumes
     ]
@@ -342,12 +360,12 @@ async def generate_materials(
         resume = await get_resume(db, resume_id=req.resumeId, user_id=effective_user.id)
         if not resume:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specified resume not found.")
-        resume_data = resume.parsed_data
+        resume_data = _resolve_resume_parsed_data(resume)
     else:
         user_resumes = await list_resumes(db, user_id=effective_user.id)
         if not user_resumes:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No resume available for material generation.")
-        resume_data = user_resumes[0].parsed_data
+        resume_data = _resolve_resume_parsed_data(user_resumes[0])
 
     # Resolve JD data: combine extracted JD skills/metadata with explicit JobContext fields
     if req.jobDescription and req.jobDescription.strip():

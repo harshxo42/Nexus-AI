@@ -110,8 +110,9 @@ class JobDescriptionExtractor:
         elif re.search(r"\b(?:bachelor'?s?|b\.s\.|b\.a\.|b\.tech)\b", text_lower):
             req_degree = "Bachelor's"
 
-        # 7. Partition Required vs Preferred Skills
+        # 7. Partition Required vs Preferred Skills + Alternative Requirement Groups
         required_skills, preferred_skills = cls._partition_skills(text)
+        alternative_groups = cls._extract_alternative_groups(text)
 
         return {
             "title": title,
@@ -125,8 +126,43 @@ class JobDescriptionExtractor:
             "required_degree": req_degree,
             "required_skills": required_skills,
             "preferred_skills": preferred_skills,
+            "alternative_groups": alternative_groups,
             "raw_text": text,
         }
+
+    @classmethod
+    def _extract_alternative_groups(cls, text: str) -> List[Dict[str, Any]]:
+        """
+        Detect explicit alternative requirement groups such as
+        'Django, Flask, or FastAPI', 'MySQL or PostgreSQL', 'AWS / Azure / GCP'.
+        """
+        groups: List[Dict[str, Any]] = []
+        seen_keys: Set[Tuple[str, ...]] = set()
+        # Look for segments containing ' or ' or ' / ' across lines/clauses
+        clauses = re.split(r"[\n;•▪►]+", text)
+        for clause in clauses:
+            if not re.search(r"\b(?:or|\/)\b", clause, re.IGNORECASE):
+                continue
+            # Split on 'or', '/', ',' to inspect candidate skill tokens in the clause
+            sub_clauses = re.split(r"\b(?:and|with|plus)\b", clause, flags=re.IGNORECASE)
+            for sub in sub_clauses:
+                if not re.search(r"(?:\bor\b|\/)", sub, re.IGNORECASE):
+                    continue
+                parts = re.split(r"\s*(?:,|\bor\b|\/)\s*", sub, flags=re.IGNORECASE)
+                opts: List[str] = []
+                for part in parts:
+                    extracted = ResumeParser.extract_skills(part)
+                    if len(extracted) == 1 and extracted[0] not in opts:
+                        opts.append(extracted[0])
+                if len(opts) >= 2:
+                    key = tuple(sorted(opts))
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        groups.append({
+                            "label": " OR ".join(opts),
+                            "options": opts,
+                        })
+        return groups
 
     @classmethod
     def _partition_skills(cls, text: str) -> Tuple[List[str], List[str]]:
@@ -192,35 +228,74 @@ class HybridJobMatcher:
         """
         Evaluate candidate resume against a structured Job Description.
         """
-        # 1. Skill Extraction (normalized to prevent alias double-counting)
+        # 1. Skill Extraction (normalized to prevent alias double-counting) + Alternative Groups
         resume_skills = set(ResumeParser.normalize_skills(resume_data.get("skills", [])))
-        req_skills = set(ResumeParser.normalize_skills(jd_data.get("required_skills", [])))
+        # Expand DSA <-> Data Structures + Algorithms consistently on both sides
+        if "dsa" in resume_skills:
+            resume_skills.update({"data structures", "algorithms"})
+        if "data structures" in resume_skills and "algorithms" in resume_skills:
+            resume_skills.add("dsa")
+
+        raw_req_skills = set(ResumeParser.normalize_skills(jd_data.get("required_skills", [])))
         pref_skills = set(ResumeParser.normalize_skills(jd_data.get("preferred_skills", [])))
-        pref_skills -= req_skills
+        pref_skills -= raw_req_skills
 
-        if not req_skills:
-            req_skills = {"python", "fastapi", "react", "typescript"}
+        alt_groups = jd_data.get("alternative_groups") or []
+        alt_option_pool: Set[str] = set()
+        for g in alt_groups:
+            alt_option_pool.update(ResumeParser.normalize_skills(g.get("options", [])))
 
-        matched_required = req_skills.intersection(resume_skills)
-        missing_required = req_skills.difference(resume_skills)
+        mandatory_req = raw_req_skills - alt_option_pool
+        if not mandatory_req and not alt_groups:
+            mandatory_req = {"python", "fastapi", "react", "typescript"}
+
+        matched_mandatory = mandatory_req.intersection(resume_skills)
+        missing_mandatory = mandatory_req.difference(resume_skills)
+
+        matched_alternatives: List[Dict[str, Any]] = []
+        missing_alternatives: List[str] = []
+        matched_alt_skills: Set[str] = set()
+        for g in alt_groups:
+            opts = ResumeParser.normalize_skills(g.get("options", []))
+            if not opts:
+                continue
+            satisfied_by = [opt for opt in opts if opt in resume_skills]
+            if satisfied_by:
+                matched_alternatives.append({
+                    "label": g.get("label") or " OR ".join(opts),
+                    "options": opts,
+                    "satisfied_by": satisfied_by,
+                })
+                matched_alt_skills.update(satisfied_by)
+            else:
+                missing_alternatives.append(g.get("label") or " OR ".join(opts))
+
+        matched_required = matched_mandatory.union(matched_alt_skills)
+        missing_required = missing_mandatory.union(set(missing_alternatives))
 
         matched_preferred = pref_skills.intersection(resume_skills)
         missing_preferred = pref_skills.difference(resume_skills)
 
-        req_score = (len(matched_required) / len(req_skills) * 100.0) if req_skills else 100.0
+        total_req_units = len(mandatory_req) + len([g for g in alt_groups if g.get("options")])
+        satisfied_req_units = len(matched_mandatory) + len(matched_alternatives)
+        req_score = (satisfied_req_units / total_req_units * 100.0) if total_req_units else 100.0
         pref_score = (len(matched_preferred) / len(pref_skills) * 100.0) if pref_skills else 100.0
 
         # 2. Semantic Vector Similarity
+        exp_val = resume_data.get("professional_years_experience")
+        if exp_val is None:
+            exp_val = resume_data.get("estimated_years_experience")
+        exp_summary = f"{exp_val} years" if exp_val is not None else "unknown experience"
         resume_summary = (
-            f"Candidate: {resume_data.get('candidate_name', 'Applicant')}. "
-            f"Skills: {', '.join(resume_data.get('skills', []))}. "
-            f"Experience: {resume_data.get('estimated_years_experience', 2)} years. "
+            f"Candidate: {resume_data.get('candidate_name') or 'Candidate'}. "
+            f"Skills: {', '.join(sorted(resume_skills))}. "
+            f"Experience: {exp_summary}. "
             f"Projects: {' '.join([p.get('title', '') + ' ' + p.get('description', '') for p in resume_data.get('projects', [])])}"
         )
         jd_summary = (
             f"Role: {jd_data.get('title', '')} at {jd_data.get('company', '')}. "
-            f"Required Skills: {', '.join(jd_data.get('required_skills', []))}. "
-            f"Preferred: {', '.join(jd_data.get('preferred_skills', []))}. "
+            f"Required Skills: {', '.join(sorted(raw_req_skills))}. "
+            f"Preferred: {', '.join(sorted(pref_skills))}. "
             f"Experience: {jd_data.get('min_years_experience', 2)} years."
         )
 
@@ -233,29 +308,42 @@ class HybridJobMatcher:
             semantic_score = max(0.0, min(100.0, (sim + 0.2) * 100.0))
         except Exception:
             # Deterministic fallback
-            overlap = len(resume_skills.intersection(req_skills.union(pref_skills)))
-            union = len(resume_skills.union(req_skills.union(pref_skills))) or 1
+            all_target = mandatory_req.union(alt_option_pool).union(pref_skills)
+            overlap = len(resume_skills.intersection(all_target))
+            union = len(resume_skills.union(all_target)) or 1
             semantic_score = round((overlap / union) * 100.0, 1)
 
-        # 3. Experience & Eligibility Verification
-        cand_years = float(resume_data.get("estimated_years_experience", 2.0))
+        # 3. Experience & Eligibility Verification (never treat academic projects as full-time employment)
+        raw_cand_years = resume_data.get("professional_years_experience")
+        if raw_cand_years is None:
+            raw_cand_years = resume_data.get("estimated_years_experience")
         req_years = float(jd_data.get("min_years_experience", 2.0))
         eligibility_warnings = []
 
-        if cand_years >= req_years:
+        if req_years <= 0.0:
             eligibility_score = 100.0
+        elif raw_cand_years is None:
+            eligibility_score = 60.0
+            eligibility_warnings.append(
+                f"Professional experience could not be reliably determined from resume; JD requests {req_years:.0f}+ years."
+            )
         else:
-            diff = req_years - cand_years
-            eligibility_score = max(30.0, 100.0 - (diff * 20.0))
-            if diff >= 2.0:
-                eligibility_warnings.append(
-                    f"Experience gap: JD requires {req_years:.0f}+ years, but candidate has approximately {cand_years:.1f} years."
-                )
+            cand_years = float(raw_cand_years)
+            if cand_years >= req_years:
+                eligibility_score = 100.0
+            else:
+                diff = req_years - cand_years
+                eligibility_score = max(30.0, 100.0 - (diff * 20.0))
+                if diff >= 1.5:
+                    eligibility_warnings.append(
+                        f"Experience gap: JD requires {req_years:.0f}+ years of professional experience, "
+                        f"while resume shows {cand_years:.1f} years (academic projects are not counted as full-time employment)."
+                    )
 
-        # 4. Project Evidence Check
+        # 4. Project Evidence Check & Unverified Skills
         projects = resume_data.get("projects", [])
         bullets = resume_data.get("bullet_points", [])
-        evidence_text = (" ".join([p.get("description", "") for p in projects]) + " " + " ".join(bullets)).lower()
+        evidence_text = (" ".join([p.get("description", "") + " " + p.get("title", "") for p in projects]) + " " + " ".join(bullets)).lower()
 
         evidence_count = 0
         all_matched = matched_required.union(matched_preferred)
@@ -264,19 +352,32 @@ class HybridJobMatcher:
             if re.search(pattern, evidence_text):
                 evidence_count += 1
 
+        unverified_skills = sorted(
+            s for s in resume_skills
+            if not re.search(rf"(?<!\w){re.escape(s)}(?!\w)", evidence_text)
+        )
+
         evidence_score = (evidence_count / len(all_matched) * 100.0) if all_matched else 75.0
         evidence_score = min(100.0, max(40.0, evidence_score))
 
-        # 5. Composite Final Score
+        # 5. Composite Final Score (exact 100% weight reconciliation)
         # Formula: 35% Req + 15% Pref + 20% Semantic + 15% Eligibility + 15% Evidence
-        final_score = (
-            (req_score * 0.35)
-            + (pref_score * 0.15)
-            + (semantic_score * 0.20)
-            + (eligibility_score * 0.15)
-            + (evidence_score * 0.15)
+        c_req = round(req_score, 1)
+        c_pref = round(pref_score, 1)
+        c_sem = round(semantic_score, 1)
+        c_elig = round(eligibility_score, 1)
+        c_evid = round(evidence_score, 1)
+
+        final_score = round(
+            max(
+                10.0,
+                min(
+                    99.0,
+                    (c_req * 0.35) + (c_pref * 0.15) + (c_sem * 0.20) + (c_elig * 0.15) + (c_evid * 0.15),
+                ),
+            ),
+            1,
         )
-        final_score = round(max(10.0, min(99.0, final_score)), 1)
 
         # 6. Actionable tailored bullets
         tailored_bullets = self._generate_tailored_bullets(matched_required, matched_preferred, jd_data)
@@ -284,21 +385,41 @@ class HybridJobMatcher:
         return {
             "match_score": final_score,
             "breakdown": {
-                "required_skills_score": round(req_score, 1),
-                "preferred_skills_score": round(pref_score, 1),
-                "semantic_similarity_score": round(semantic_score, 1),
-                "eligibility_score": round(eligibility_score, 1),
-                "project_evidence_score": round(evidence_score, 1),
+                "required_skills_score": c_req,
+                "preferred_skills_score": c_pref,
+                "semantic_similarity_score": c_sem,
+                "eligibility_score": c_elig,
+                "project_evidence_score": c_evid,
+                "weights": {
+                    "required_skills": 0.35,
+                    "preferred_skills": 0.15,
+                    "semantic_similarity": 0.20,
+                    "eligibility": 0.15,
+                    "project_evidence": 0.15,
+                },
+                "weighted_contributions": {
+                    "required_skills": round(c_req * 0.35, 2),
+                    "preferred_skills": round(c_pref * 0.15, 2),
+                    "semantic_similarity": round(c_sem * 0.20, 2),
+                    "eligibility": round(c_elig * 0.15, 2),
+                    "project_evidence": round(c_evid * 0.15, 2),
+                },
             },
             "matched_required_skills": sorted(list(matched_required)),
             "missing_required_skills": sorted(list(missing_required)),
             "matched_preferred_skills": sorted(list(matched_preferred)),
             "missing_preferred_skills": sorted(list(missing_preferred)),
+            "alternative_requirement_groups": {
+                "satisfied": matched_alternatives,
+                "missing": missing_alternatives,
+            },
+            "unverified_skills": unverified_skills,
             "eligibility_warnings": eligibility_warnings,
             "tailored_bullets": tailored_bullets,
-            "candidate_name": resume_data.get("candidate_name", "Applicant"),
+            "candidate_name": resume_data.get("candidate_name") or "[Your Name]",
             "role_title": jd_data.get("title", "Role"),
             "company": jd_data.get("company", "Company"),
+            "disclaimer": "Internal heuristic alignment score for preparation only — not an official employer ATS score.",
         }
 
     def rank_multiple_resumes(
@@ -322,20 +443,32 @@ class HybridJobMatcher:
 
         ranked.sort(key=lambda x: x["match_score"], reverse=True)
 
-        # Annotate rank and explanation
+        # Annotate rank and accurate comparative explanation
+        top_matched = set(ranked[0]["matched_required_skills"]) if ranked else set()
         for i, item in enumerate(ranked):
             item["rank"] = i + 1
             if i == 0:
                 item["rank_rationale"] = (
-                    f"Top recommendation: Strongest alignment with {len(item['matched_required_skills'])} "
-                    f"matched required skills and {item['breakdown']['semantic_similarity_score']:.0f}% semantic alignment."
+                    f"Top recommendation ({item['resume_name']}): Strongest alignment with "
+                    f"{len(item['matched_required_skills'])} matched required skill(s), "
+                    f"{item['breakdown']['project_evidence_score']:.0f}% project evidence, and "
+                    f"{item['breakdown']['semantic_similarity_score']:.0f}% semantic alignment."
                 )
             else:
                 top_diff = round(ranked[0]["match_score"] - item["match_score"], 1)
-                item["rank_rationale"] = (
-                    f"Rank #{i + 1} (-{top_diff}% from top): Lacks {len(item['missing_required_skills'])} "
-                    f"key required skill(s) present in top candidate profile."
-                )
+                top_only = sorted(top_matched - set(item["matched_required_skills"]))
+                if top_only:
+                    item["rank_rationale"] = (
+                        f"Rank #{i + 1} (-{top_diff}% from top): Top resume ({ranked[0]['resume_name']}) "
+                        f"matches {', '.join(top_only[:4])} not matched here; "
+                        f"{len(item['missing_required_skills'])} required requirement(s) missing."
+                    )
+                else:
+                    item["rank_rationale"] = (
+                        f"Rank #{i + 1} (-{top_diff}% from top): Comparable required skills, but lower "
+                        f"preferred/project/semantic alignment ({item['breakdown']['project_evidence_score']:.0f}% evidence, "
+                        f"{item['breakdown']['semantic_similarity_score']:.0f}% semantic)."
+                    )
 
         return ranked
 

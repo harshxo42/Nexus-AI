@@ -29,6 +29,8 @@ const ALLOWED_RESUME_EXTS = ['.pdf', '.docx', '.txt'];
 export const JobCopilotTab: React.FC = () => {
   const { pageContext, selectedJobContext, setSelectedJobContext, accessToken, setIsLoginModalOpen } = useNexusStore();
   const scanRequestSeqRef = useRef(0);
+  const matchRequestSeqRef = useRef(0);
+  const materialRequestSeqRef = useRef(0);
   const [activeSubTab, setActiveSubTab] = useState<'match' | 'resumes' | 'materials' | 'tracker'>('match');
 
   // Resumes State
@@ -139,6 +141,8 @@ export const JobCopilotTab: React.FC = () => {
       : getCanonicalJobKey(selectedJobContext.url);
     if (activeKey && selectedKey && activeKey !== selectedKey) {
       scanRequestSeqRef.current += 1;
+      matchRequestSeqRef.current += 1;
+      materialRequestSeqRef.current += 1;
       setSelectedJobContext(null);
       setRoleTitle('');
       setCompanyName('');
@@ -147,6 +151,7 @@ export const JobCopilotTab: React.FC = () => {
       setMatchResult(null);
       setMultiRanking(null);
       setGeneratedMaterial(null);
+      setEditableMaterialText('');
       setScanStatus({
         kind: 'info',
         text: 'Selected job changed. Click "Scan Active Tab" to extract the new job posting.',
@@ -378,6 +383,7 @@ export const JobCopilotTab: React.FC = () => {
       setMatchError('Incomplete generic page extraction cannot be scored. Verify or edit the job fields manually first.');
       return;
     }
+    const matchSeq = ++matchRequestSeqRef.current;
     setIsMatching(true);
     setMatchResult(null);
     setMultiRanking(null);
@@ -404,6 +410,10 @@ export const JobCopilotTab: React.FC = () => {
         body: JSON.stringify(body),
       });
 
+      if (matchSeq !== matchRequestSeqRef.current) {
+        return;
+      }
+
       if (res.status === 401) {
         setIsLoginModalOpen(true);
         setMatchError('Authentication required. Please sign in to run ATS matching.');
@@ -411,6 +421,9 @@ export const JobCopilotTab: React.FC = () => {
       }
 
       const data = await res.json().catch(() => ({}));
+      if (matchSeq !== matchRequestSeqRef.current) {
+        return;
+      }
       if (!res.ok) {
         setMatchError(data.detail || `ATS match failed (HTTP ${res.status}).`);
         return;
@@ -423,9 +436,13 @@ export const JobCopilotTab: React.FC = () => {
         setMatchResult(data);
       }
     } catch (err: any) {
-      setMatchError(err?.message || 'Network error while running ATS match.');
+      if (matchSeq === matchRequestSeqRef.current) {
+        setMatchError(err?.message || 'Network error while running ATS match.');
+      }
     } finally {
-      setIsMatching(false);
+      if (matchSeq === matchRequestSeqRef.current) {
+        setIsMatching(false);
+      }
     }
   };
 
@@ -457,6 +474,7 @@ export const JobCopilotTab: React.FC = () => {
       return;
     }
 
+    const matSeq = ++materialRequestSeqRef.current;
     setIsGeneratingMaterial(true);
     setGeneratedMaterial(null);
     setCopiedMaterial(false);
@@ -481,6 +499,10 @@ export const JobCopilotTab: React.FC = () => {
         }),
       });
 
+      if (matSeq !== materialRequestSeqRef.current) {
+        return;
+      }
+
       if (res.status === 401) {
         setIsLoginModalOpen(true);
         setMaterialError('Authentication required. Please sign in and retry.');
@@ -488,6 +510,9 @@ export const JobCopilotTab: React.FC = () => {
       }
 
       const data = await res.json().catch(() => ({}));
+      if (matSeq !== materialRequestSeqRef.current) {
+        return;
+      }
       if (!res.ok) {
         setMaterialError(data.detail || `Material generation failed (HTTP ${res.status}).`);
         return;
@@ -498,9 +523,13 @@ export const JobCopilotTab: React.FC = () => {
         typeof data.content === 'string' ? data.content : JSON.stringify(data.content, null, 2)
       );
     } catch (err: any) {
-      setMaterialError(err?.message || 'Network error during material generation.');
+      if (matSeq === materialRequestSeqRef.current) {
+        setMaterialError(err?.message || 'Network error during material generation.');
+      }
     } finally {
-      setIsGeneratingMaterial(false);
+      if (matSeq === materialRequestSeqRef.current) {
+        setIsGeneratingMaterial(false);
+      }
     }
   };
 
@@ -725,7 +754,18 @@ export const JobCopilotTab: React.FC = () => {
               <label className="text-[11px] font-medium text-gray-500">Resume:</label>
               <select
                 value={selectedResumeId}
-                onChange={(e) => setSelectedResumeId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedResumeId(nextId);
+                  matchRequestSeqRef.current += 1;
+                  materialRequestSeqRef.current += 1;
+                  setMatchResult(null);
+                  setMultiRanking(null);
+                  setGeneratedMaterial(null);
+                  setEditableMaterialText('');
+                  setMatchError(null);
+                  setMaterialError(null);
+                }}
                 className="flex-1 px-2 py-1 rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-nexus-darkBg text-xs"
               >
                 <option value="ALL">Auto-Rank All Resumes</option>
@@ -791,7 +831,10 @@ export const JobCopilotTab: React.FC = () => {
                   <h3 className="font-bold text-gray-900 dark:text-white truncate max-w-[210px]">
                     {matchResult.role_title || roleTitle}
                   </h3>
-                  <p className="text-[11px] text-gray-500 dark:text-gray-400">{matchResult.company || companyName}</p>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                    {matchResult.company || companyName}
+                    {matchResult.resume_name ? ` · ${matchResult.resume_name}` : ''}
+                  </p>
                 </div>
                 <div className="flex items-center space-x-1 px-3 py-1 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50">
                   <Award size={15} className="text-blue-600 dark:text-blue-400" />
@@ -823,6 +866,10 @@ export const JobCopilotTab: React.FC = () => {
                     <div>
                       <span className="text-gray-500">Experience (15%):</span>{' '}
                       <span className="font-semibold">{matchResult.breakdown.eligibility_score}%</span>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-gray-500">Project Evidence (15%):</span>{' '}
+                      <span className="font-semibold">{matchResult.breakdown.project_evidence_score}%</span>
                     </div>
                   </div>
                 </div>

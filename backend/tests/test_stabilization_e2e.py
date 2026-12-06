@@ -241,7 +241,9 @@ class TestRAGCitationsAndResumeLifecycle:
         assert data["sources"] == [], "Unrelated Python source must NOT be cited when evidence is insufficient"
 
     def test_resume_upload_pdf_docx_txt_delete_reupload_and_ats_ranking(self):
-        token = create_access_token(user_id="usr_alice01", email="alice@nexus.local", name="Alice Engineer")
+        import uuid
+        uid = uuid.uuid4().hex[:8]
+        token = create_access_token(user_id=f"usr_stab_{uid}", email=f"stab_{uid}@nexus.local", name="Alice Engineer")
         headers = {"Authorization": f"Bearer {token}"}
 
         aiml_pdf = _make_minimal_pdf_bytes("Alice ML Engineer. Skills: Python, PyTorch, Machine Learning, NLP, Transformers, RAG, Vector Databases.")
