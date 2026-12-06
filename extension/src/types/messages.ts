@@ -52,18 +52,34 @@ export interface PageContext extends PageMetadata {
   interactiveElementsCount: number;
 }
 
+export interface JobMetadataConflict {
+  field: string;
+  headerValue: string;
+  descriptionValue: string;
+  message: string;
+}
+
 export interface JobContext {
   title: string;
   company: string;
   location?: string;
   employmentType?: string;
   workplaceType?: string;
+  headerWorkplaceType?: string;
+  descriptionWorkplaceType?: string;
   url: string;
+  canonicalUrl?: string;
   jobId?: string;
   text: string;
+  experienceRequirements?: string;
+  educationRequirements?: string;
+  requiredSkills?: string[];
+  preferredSkills?: string[];
   responsibilities?: string[];
   requiredQualifications?: string[];
   preferredQualifications?: string[];
+  metadataConflicts?: JobMetadataConflict[];
+  extractionWarnings?: string[];
   source: 'json-ld' | 'linkedin-dom' | 'ats-dom' | 'generic-page' | 'manual';
   confidence: 'high' | 'medium' | 'low';
   missingFields: string[];

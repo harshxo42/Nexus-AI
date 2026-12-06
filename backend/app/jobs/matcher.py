@@ -59,12 +59,18 @@ class JobDescriptionExtractor:
                         title = line
                         break
 
-        # 2. Workplace Type (remote / hybrid / onsite)
-        workplace_type = "onsite"
-        if "remote" in text_lower:
+        # 2. Workplace Type (remote / hybrid / onsite) + conflict awareness
+        has_onsite = bool(re.search(r"\bon[\s-]?site\b", text_lower))
+        has_remote = bool(re.search(r"\bremote\b", text_lower))
+        has_hybrid = bool(re.search(r"\bhybrid\b", text_lower))
+        if has_onsite and has_remote:
+            workplace_type = "On-site / Remote (Conflicting)"
+        elif has_remote:
             workplace_type = "remote"
-        elif "hybrid" in text_lower:
+        elif has_hybrid:
             workplace_type = "hybrid"
+        else:
+            workplace_type = "onsite"
 
         # 3. Location extraction
         location_match = re.search(r"\b(?:Location|Based in|Workplace):\s*([^\n\r,]+(?:,\s*[^\n\r]+)?)", text, re.IGNORECASE)
@@ -74,9 +80,28 @@ class JobDescriptionExtractor:
         salary_match = re.search(r"(\$\s*\d{2,3}(?:,\d{3})*(?:\s*k|\s*K)?\s*[-–—to]+\s*\$\s*\d{2,3}(?:,\d{3})*(?:\s*k|\s*K)?(?:\s*(?:USD|per year|/yr|annually))?)", text, re.IGNORECASE)
         salary_range = salary_match.group(0).strip() if salary_match else None
 
-        # 5. Experience requirements
+        # 5. Experience requirements (preserve ranges and freshers-welcome phrasing)
+        fresher_range_match = re.search(
+            r"(?:\b\d+\s*[-–—to]+\s*\d+\s*years?(?:\s+of)?(?:\s+relevant)?\s+experience(?:\s*\([^)]*fresher[^)]*\))?|\b\d+\+?\s*years?\s*\([^)]*fresher[^)]*\)|\bfreshers?\s+welcome\b)",
+            text,
+            re.IGNORECASE,
+        )
+        range_match = re.search(r"(\d+)\s*[-–—to]+\s*(\d+)\s*years?(?:\s+of)?(?:\s+relevant)?\s+experience", text, re.IGNORECASE)
         years_req_match = re.search(r"(\d+)\+?\s*years?(?:\s+of)?(?:\s+relevant)?\s+experience", text, re.IGNORECASE)
-        min_years_experience = float(years_req_match.group(1)) if years_req_match else 2.0
+        freshers_welcome = bool(re.search(r"\bfreshers?\s+(?:welcome|eligible|can\s+apply)\b", text_lower))
+        if freshers_welcome:
+            min_years_experience = 0.0
+        elif range_match:
+            min_years_experience = float(range_match.group(1))
+        elif years_req_match:
+            min_years_experience = float(years_req_match.group(1))
+        else:
+            min_years_experience = 2.0
+        experience_requirements = (
+            fresher_range_match.group(0).strip()
+            if fresher_range_match
+            else (years_req_match.group(0).strip() if years_req_match else None)
+        )
 
         # 6. Education requirements
         req_degree = "Bachelor's"
@@ -96,6 +121,7 @@ class JobDescriptionExtractor:
             "workplace_type": workplace_type,
             "salary_range": salary_range,
             "min_years_experience": min_years_experience,
+            "experience_requirements": experience_requirements,
             "required_degree": req_degree,
             "required_skills": required_skills,
             "preferred_skills": preferred_skills,

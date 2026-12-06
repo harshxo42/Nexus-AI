@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Briefcase,
   FileText,
@@ -28,6 +28,7 @@ const ALLOWED_RESUME_EXTS = ['.pdf', '.docx', '.txt'];
 
 export const JobCopilotTab: React.FC = () => {
   const { pageContext, selectedJobContext, setSelectedJobContext, accessToken, setIsLoginModalOpen } = useNexusStore();
+  const scanRequestSeqRef = useRef(0);
   const [activeSubTab, setActiveSubTab] = useState<'match' | 'resumes' | 'materials' | 'tracker'>('match');
 
   // Resumes State
@@ -113,6 +114,46 @@ export const JobCopilotTab: React.FC = () => {
     fetchApplications();
   }, [accessToken]);
 
+  const getCanonicalJobKey = (rawUrl?: string): string => {
+    if (!rawUrl) return '';
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname.toLowerCase().includes('linkedin.com')) {
+        const viewMatch = parsed.pathname.match(/\/jobs\/view\/(\d+)/);
+        const currentJobId = parsed.searchParams.get('currentJobId');
+        const jobId = viewMatch?.[1] || currentJobId;
+        if (jobId) return `linkedin:${jobId}`;
+      }
+      return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+      return rawUrl;
+    }
+  };
+
+  // Invalidate stale extracted job context when the active tab navigates to a different job
+  useEffect(() => {
+    if (!selectedJobContext || !pageContext?.url) return;
+    const activeKey = getCanonicalJobKey(pageContext.url);
+    const selectedKey = selectedJobContext.jobId
+      ? `linkedin:${selectedJobContext.jobId}`
+      : getCanonicalJobKey(selectedJobContext.url);
+    if (activeKey && selectedKey && activeKey !== selectedKey) {
+      scanRequestSeqRef.current += 1;
+      setSelectedJobContext(null);
+      setRoleTitle('');
+      setCompanyName('');
+      setJobLocation('');
+      setJobDescription('');
+      setMatchResult(null);
+      setMultiRanking(null);
+      setGeneratedMaterial(null);
+      setScanStatus({
+        kind: 'info',
+        text: 'Selected job changed. Click "Scan Active Tab" to extract the new job posting.',
+      });
+    }
+  }, [pageContext?.url]);
+
   // Keep local inputs synchronized when selectedJobContext changes (never overwrite from unrelated tab switches)
   useEffect(() => {
     if (selectedJobContext) {
@@ -133,7 +174,14 @@ export const JobCopilotTab: React.FC = () => {
     if (!nextCompany.trim()) missingFields.push('company');
     if (nextText.trim().length < 100) missingFields.push('text');
 
+    const prevSource = selectedJobContext?.source;
+    const nextSource: JobContext['source'] =
+      prevSource === 'generic-page' && missingFields.length === 0
+        ? 'manual'
+        : prevSource || 'manual';
+
     setSelectedJobContext({
+      ...selectedJobContext,
       title: nextTitle,
       company: nextCompany,
       location: nextLocation || undefined,
@@ -142,7 +190,7 @@ export const JobCopilotTab: React.FC = () => {
       url: selectedJobContext?.url || pageContext?.url || '',
       jobId: selectedJobContext?.jobId,
       text: nextText,
-      source: selectedJobContext?.source || 'manual',
+      source: nextSource,
       confidence: missingFields.length === 0 ? 'high' : missingFields.length === 1 ? 'medium' : 'low',
       missingFields,
       extractedAt: selectedJobContext?.extractedAt || Date.now(),
@@ -241,71 +289,73 @@ export const JobCopilotTab: React.FC = () => {
 
   // Scan Active Page for Job Details via background router (handles normal windows & content-script injection)
   const handleScanPage = async () => {
+    const reqSeq = ++scanRequestSeqRef.current;
     setIsScanningPage(true);
     setScanStatus({ kind: 'info', text: 'Scanning active tab for job description...' });
     try {
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
         const resp: any = await new Promise((resolve) => {
           chrome.runtime.sendMessage(
-            { type: 'EXTRACT_JOB_DETAILS', requestId: String(Date.now()) },
+            { type: 'EXTRACT_JOB_DETAILS', requestId: String(reqSeq) },
             (r) => resolve(r)
           );
         });
+        // Prevent late async responses from overwriting a newer scan or newly selected job
+        if (reqSeq !== scanRequestSeqRef.current) {
+          return;
+        }
         if (resp?.skippedAuthOrRestricted) {
           setScanStatus({ kind: 'warning', text: 'Unsupported or restricted browser page. Open a job posting tab.' });
           return;
         }
-        if (resp?.payload && (resp.payload.text || resp.payload.title || resp.payload.company)) {
+        if (resp?.payload) {
           const ctx: JobContext = resp.payload;
           setSelectedJobContext(ctx);
           setRoleTitle(ctx.title || '');
           setCompanyName(ctx.company || '');
           setJobLocation(ctx.location || '');
           setJobDescription(ctx.text || '');
-          if (ctx.missingFields?.length > 0 || ctx.isComplete === false || (ctx.text || '').length < 100) {
+
+          const conflictNote = ctx.metadataConflicts?.length
+            ? ` Conflict: ${ctx.metadataConflicts.map((c) => c.message).join(' ')}`
+            : '';
+
+          if (ctx.source === 'generic-page' && !ctx.isComplete) {
+            setScanStatus({
+              kind: 'warning',
+              text: `${ctx.extractionWarnings?.[0] || 'No structured job posting detected on this page.'} Please fill in Role Title, Company Name, and Job Description manually.`,
+            });
+          } else if (ctx.missingFields?.length > 0 || ctx.isComplete === false || (ctx.text || '').length < 100) {
             const missingLabel = ctx.missingFields?.length ? ` Missing: ${ctx.missingFields.join(', ')}.` : '';
             setScanStatus({
               kind: 'warning',
-              text: `Partial job details extracted (${ctx.source}).${missingLabel} Review fields below before matching or generating.`,
+              text: `Partial job details extracted (${ctx.source}).${missingLabel}${conflictNote} Review fields below before matching or generating.`,
             });
           } else {
             setScanStatus({
-              kind: 'success',
-              text: `Extracted "${ctx.title}" at ${ctx.company} (${ctx.source}, ${ctx.confidence} confidence).`,
+              kind: ctx.metadataConflicts?.length ? 'warning' : 'success',
+              text: `Extracted "${ctx.title}" at ${ctx.company} (${ctx.source}, ${ctx.confidence} confidence).${conflictNote}`,
             });
           }
           return;
         }
       }
 
-      if (pageContext?.cleanedText) {
-        const fallbackCtx: JobContext = {
-          title: '',
-          company: '',
-          url: pageContext.url,
-          text: pageContext.cleanedText,
-          source: 'generic-page',
-          confidence: 'low',
-          missingFields: ['title', 'company'],
-          extractedAt: Date.now(),
-          isComplete: false,
-        };
-        setSelectedJobContext(fallbackCtx);
-        setJobDescription(pageContext.cleanedText);
-        setRoleTitle('');
-        setCompanyName('');
-        setJobLocation('');
-        setScanStatus({
-          kind: 'warning',
-          text: 'Used general page text. Please fill in Role Title and Company Name before generating materials.',
-        });
-      } else {
-        setScanStatus({ kind: 'error', text: 'Extraction failed — no readable job description found on active tab.' });
+      if (reqSeq !== scanRequestSeqRef.current) {
+        return;
       }
+      setScanStatus({
+        kind: 'error',
+        text: 'Structured job extraction failed — open a supported job posting tab or paste the job description manually.',
+      });
     } catch (err: any) {
-      setScanStatus({ kind: 'error', text: err?.message || 'Extraction failed.' });
+      if (reqSeq === scanRequestSeqRef.current) {
+        setScanStatus({ kind: 'error', text: err?.message || 'Extraction failed.' });
+      }
     } finally {
-      setIsScanningPage(false);
+      if (reqSeq === scanRequestSeqRef.current) {
+        setIsScanningPage(false);
+      }
     }
   };
 
@@ -316,8 +366,16 @@ export const JobCopilotTab: React.FC = () => {
       setMatchError('No resumes uploaded yet. Upload a PDF, DOCX, or TXT resume in the Resumes tab first.');
       return;
     }
+    if (!roleTitle.trim() || !companyName.trim()) {
+      setMatchError('Role Title and Company Name are required before running ATS matching.');
+      return;
+    }
     if (jobDescription.trim().length < 30) {
       setMatchError('Please scan a job posting or paste a job description (at least 30 characters).');
+      return;
+    }
+    if (selectedJobContext?.source === 'generic-page' && !selectedJobContext?.isComplete) {
+      setMatchError('Incomplete generic page extraction cannot be scored. Verify or edit the job fields manually first.');
       return;
     }
     setIsMatching(true);
@@ -394,6 +452,10 @@ export const JobCopilotTab: React.FC = () => {
       setMaterialError('Role Title and Company Name are required before generating tailored materials. Review the Job Context in Match & ATS.');
       return;
     }
+    if (selectedJobContext?.source === 'generic-page' && !selectedJobContext?.isComplete) {
+      setMaterialError('Incomplete generic page extraction cannot be used for materials. Verify or edit the job fields manually first.');
+      return;
+    }
 
     setIsGeneratingMaterial(true);
     setGeneratedMaterial(null);
@@ -448,6 +510,10 @@ export const JobCopilotTab: React.FC = () => {
     const cleanRole = (roleTitle || matchResult?.role_title || '').trim();
     if (!cleanCompany || !cleanRole) {
       setTrackerError('Company Name and Role Title are required before saving to the Application Tracker.');
+      return;
+    }
+    if (jobDescription.trim().length < 30 || (selectedJobContext?.source === 'generic-page' && !selectedJobContext?.isComplete)) {
+      setTrackerError('A clean job description is required before saving to the Application Tracker.');
       return;
     }
     setIsSavingApp(true);
@@ -620,7 +686,7 @@ export const JobCopilotTab: React.FC = () => {
               />
             </div>
 
-            {selectedJobContext && (selectedJobContext.location || selectedJobContext.workplaceType || selectedJobContext.employmentType) && (
+            {selectedJobContext && (selectedJobContext.location || selectedJobContext.workplaceType || selectedJobContext.employmentType || selectedJobContext.experienceRequirements) && (
               <div className="flex flex-wrap gap-1.5 text-[10px] text-gray-600 dark:text-gray-300">
                 {selectedJobContext.location && (
                   <span className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700">
@@ -637,6 +703,20 @@ export const JobCopilotTab: React.FC = () => {
                     {selectedJobContext.employmentType}
                   </span>
                 )}
+                {selectedJobContext.experienceRequirements && (
+                  <span className="px-2 py-0.5 rounded bg-gray-100 dark:bg-nexus-darkBg border border-gray-200 dark:border-gray-700">
+                    {selectedJobContext.experienceRequirements}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {selectedJobContext?.metadataConflicts && selectedJobContext.metadataConflicts.length > 0 && (
+              <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 flex items-start space-x-1.5">
+                <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                <span>
+                  Metadata conflict: {selectedJobContext.metadataConflicts.map((c) => c.message).join(' ')}
+                </span>
               </div>
             )}
 
