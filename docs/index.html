@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Nexus AI - Open-source agentic browser copilot.">
+<title>Nexus AI | Agentic Browser Copilot</title>
+<style>
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    background: #080d19;
+    color: #e2e8f0;
+    font-family: Arial, sans-serif;
+    line-height: 1.7;
+}
+.container {
+    max-width: 1100px;
+    margin: auto;
+    padding: 24px;
+}
+nav {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #243044;
+    padding-bottom: 18px;
+}
+a { color: #93c5fd; }
+nav a {
+    margin-left: 16px;
+    text-decoration: none;
+}
+.brand {
+    font-size: 24px;
+    font-weight: bold;
+    color: #60a5fa;
+}
+.hero {
+    text-align: center;
+    padding: 80px 10px 50px;
+}
+h1 {
+    font-size: clamp(40px, 7vw, 72px);
+    line-height: 1.1;
+    margin: 20px 0;
+    color: #f8fafc;
+}
+h2 { color: #f8fafc; }
+.subtitle {
+    max-width: 750px;
+    margin: 24px auto;
+    color: #94a3b8;
+    font-size: 19px;
+}
+.badge {
+    display: inline-block;
+    border: 1px solid #334155;
+    border-radius: 30px;
+    padding: 5px 16px;
+    color: #93c5fd;
+}
+.button {
+    display: inline-block;
+    padding: 12px 24px;
+    margin: 8px;
+    border-radius: 9px;
+    background: #2563eb;
+    color: white;
+    text-decoration: none;
+    font-weight: bold;
+}
+.secondary {
+    background: #1e293b;
+}
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    gap: 18px;
+}
+.card {
+    background: #111827;
+    border: 1px solid #263348;
+    border-radius: 14px;
+    padding: 24px;
+}
+.card h3 { color: #93c5fd; }
+.stats {
+    text-align: center;
+    margin: 30px 0 60px;
+}
+.stats strong {
+    display: block;
+    font-size: 34px;
+    color: #60a5fa;
+}
+section { margin: 50px 0; }
+.notice {
+    background: #172033;
+    border-left: 3px solid #60a5fa;
+    padding: 20px;
+    border-radius: 6px;
+}
+footer {
+    border-top: 1px solid #263348;
+    padding: 30px 0;
+    text-align: center;
+    color: #94a3b8;
+}
+</style>
+</head>
+<body>
+<div class="container">
+<nav>
+    <div class="brand">NEXUS AI</div>
+    <div>
+        <a href="#features">Features</a>
+        <a href="#installation">Installation</a>
+        <a href="https://github.com/harshxo42/Nexus-AI">GitHub</a>
+    </div>
+</nav>
+
+<header class="hero">
+    <span class="badge">Open Source | MIT License | v0.1.0</span>
+    <h1>Your Intelligent<br>Browser Copilot</h1>
+    <p class="subtitle">
+        Nexus AI combines contextual AI assistance, human-approved
+        browser automation, persistent semantic memory, and
+        intelligent job-search workflows in a Chrome extension.
+    </p>
+    <a class="button" href="https://github.com/harshxo42/Nexus-AI/releases/tag/v0.1.0">Get Nexus AI</a>
+    <a class="button secondary" href="https://github.com/harshxo42/Nexus-AI">View Source Code</a>
+</header>
+
+<div class="grid stats">
+    <div class="card"><strong>288</strong>Passing regression tests</div>
+    <div class="card"><strong>MIT</strong>Open-source license</div>
+    <div class="card"><strong>MV3</strong>Chrome extension</div>
+</div>
+
+<section id="features">
+<h2>Core Features</h2>
+<div class="grid">
+    <div class="card">
+        <h3>AI Browser Copilot</h3>
+        Contextual questions and webpage summarization powered by Google Gemini.
+    </div>
+    <div class="card">
+        <h3>Agentic Automation</h3>
+        LangGraph-based planning, human approval, structured actions and outcome verification.
+    </div>
+    <div class="card">
+        <h3>Persistent RAG Memory</h3>
+        Semantic retrieval and source-grounded responses using PostgreSQL and pgvector.
+    </div>
+    <div class="card">
+        <h3>Job Copilot</h3>
+        Resume matching, ATS scoring, skill-gap analysis and application tracking.
+    </div>
+    <div class="card">
+        <h3>Modular AI Providers</h3>
+        Gemini integration and a mock-tested Jev/TypeSafe SDK adapter.
+        Live Jev execution remains unverified.
+    </div>
+    <div class="card">
+        <h3>Secure Authentication</h3>
+        Google OAuth, user-scoped data access and human-approved browser workflows.
+    </div>
+</div>
+</section>
+
+<section>
+<h2>Technology Stack</h2>
+<div class="card">
+Python, FastAPI, LangGraph, Gemini, Jev/TypeSafe SDK,
+React, TypeScript, PostgreSQL, pgvector, Redis,
+Docker, GitHub Actions and Chrome Manifest V3.
+</div>
+</section>
+
+<section id="installation">
+<h2>Installation</h2>
+<ol>
+    <li>Download the extension ZIP from GitHub Releases.</li>
+    <li>Extract the ZIP file.</li>
+    <li>Open chrome://extensions in Google Chrome.</li>
+    <li>Enable Developer Mode.</li>
+    <li>Click Load unpacked and select the extracted folder.</li>
+    <li>Open the Nexus AI side panel.</li>
+</ol>
+<div class="notice">
+Nexus AI is currently an early public pre-release.
+Google OAuth may require installation-specific configuration.
+Portable authentication is under development.
+Chrome Web Store publication is pending.
+</div>
+</section>
+
+<section>
+<h2>Privacy and Support</h2>
+<p>
+Read our privacy policy and terms of service to understand
+how Nexus AI processes information and provides its services.
+</p>
+<p>
+<a href="PRIVACY_POLICY.html">Privacy Policy</a> |
+<a href="TERMS_OF_SERVICE.html">Terms of Service</a> |
+<a href="https://github.com/harshxo42/Nexus-AI/issues">Support</a>
+</p>
+</section>
+
+<footer>
+    <p>Copyright &copy; 2026 Harsh Vardhan Singh</p>
+    <p>Open-source software released under the MIT License.</p>
+</footer>
+</div>
+</body>
+</html>

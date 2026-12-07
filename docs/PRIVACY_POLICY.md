@@ -1,3 +1,7 @@
+---
+title: Nexus AI - Privacy Policy
+---
+
 # Nexus AI — Privacy Policy
 
 *Last updated: December 2026*
@@ -8,7 +12,7 @@ Nexus AI ("Nexus AI", "we", "our") is committed to protecting your privacy and e
 
 ## 1. Guiding Privacy Principles
 
-1. **Local-First & User-Scoped**: Your data (resumes, job applications, web research context) belongs to you. It is isolated per user account and never shared with third parties or aggregated across accounts.
+1. **Local-First & User-Scoped**: Your data (resumes, job applications, web research context) belongs to you. Application data is scoped to individual user accounts. Information necessary to provide requested features may be processed by hosting, authentication and AI service providers.
 2. **Zero Unauthorized Actions (Human-in-the-Loop)**: Consequential browser actions (clicks, form submissions, navigation) require explicit human approval before execution. The extension never acts autonomously without your permission.
 3. **Transparent Execution**: Every decision made by Nexus AI is logged in real-time execution step traces visible directly in your side panel.
 4. **No Unsanctioned Data Selling or Telemetry**: We do not sell your personal data, track your browsing across the web, or embed third-party advertising trackers.
@@ -34,7 +38,7 @@ Nexus AI ("Nexus AI", "we", "our") is committed to protecting your privacy and e
 - **Job Copilot**: Compares job postings with your uploaded resumes to compute ATS keyword match scores and draft tailored application materials.
 - **Agent Orchestration**: Deconstructs high-level goals into planned browser actions, presenting them to you for review and approval.
 
-AI processing is powered by **Google Gemini** or configured private local models. We do not use your confidential documents or resumes to train foundation models.
+AI processing is powered by **Google Gemini** or configured private local models. Nexus AI does not independently train foundation models on user documents. External AI provider processing and retention are subject to the applicable provider terms and configuration.
 
 ---
 
