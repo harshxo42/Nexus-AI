@@ -793,3 +793,25 @@ npm run build
 3. Add session history rollback and action tracing verification in PostgreSQL `nexus_action_traces`.
 4. Connect Jev decision engine if live credentials become available, otherwise preserve robust mock mode.
 5. Add Playwright browser automation smoke tests.
+
+## v0.1.1 Extension Release Candidate - December 7, 2026
+
+- Stable unpacked extension ID: `ikapocmjhegpcpikppaieceinnbjgggk`.
+- RSA public key verified; private key excluded from distribution.
+- GitHub Actions CI #20 passed at commit `ee9be0f`.
+- Git history security scan: 43 commits, no detected leaks.
+- TypeScript checks and v0.1.1 production build passed.
+- Release ZIP integrity and packaged secret scan passed, with a
+  specific verified public-key false-positive exception.
+- Independent laptop smoke testing: installation, Google OAuth,
+  summarization and Job Copilot passed (user-reported).
+- Production backend remains v0.1.0.
+- Chrome Web Store publication and live Jev integration remain pending.
+
+### Release Artifact
+
+- File: `nexus-ai-extension-v0.1.1.zip`
+- Size: 1,184,476 bytes
+- Archive entries: 71
+- SHA-256: `69a0fa6a07bec26b62c4482a3f383f6bf5671766ac8ccf4670ef1a48b2e1b73d`
+- MIT LICENSE and THIRD_PARTY_NOTICES.md included.

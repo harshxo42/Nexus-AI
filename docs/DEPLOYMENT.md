@@ -91,9 +91,9 @@ $env:VITE_API_URL = "https://nexus-ai-backend-us.onrender.com"
 npm run build:prod
 Copy-Item ..\LICENSE dist\LICENSE -Force
 Copy-Item ..\THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md -Force
-Compress-Archive -Path dist\* -DestinationPath ..\nexus-ai-extension-v0.1.0.zip -Force
+Compress-Archive -Path dist\* -DestinationPath ..\nexus-ai-extension-v0.1.1.zip -Force
 ```
-Package `extension/dist` (including `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `manifest.json`) into `nexus-ai-extension-v0.1.0.zip` **outside** `extension/dist` for Chrome Web Store upload or unpacked distribution (see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
+Package `extension/dist` (including `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `manifest.json`) into `nexus-ai-extension-v0.1.1.zip` **outside** `extension/dist` for Chrome Web Store upload or unpacked distribution (see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
 
 ---
 

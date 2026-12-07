@@ -1,6 +1,6 @@
 {
   "name": "nexus-ai-extension",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Nexus AI — Agentic Browser Copilot Chrome Extension (Manifest V3)",
   "private": true,
   "type": "module",

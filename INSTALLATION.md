@@ -6,19 +6,19 @@ Nexus AI connects directly to the cloud-hosted HTTPS backend (`https://nexus-ai-
 
 ## Package Verification
 
-- **Artifact:** `extension/nexus-ai-extension-v0.1.0.zip` (generated outside `extension/dist` with `manifest.json`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` at the ZIP root; see [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for packaging commands)
+- **Artifact:** `nexus-ai-extension-v0.1.1.zip` (generated outside `extension/dist` with `manifest.json`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` at the ZIP root; see [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) for packaging commands)
 - **Checksums:** Verify the SHA-256 digest published on the GitHub Release page against your downloaded archive before extracting.
 
 Verify integrity on Windows PowerShell before extracting:
 ```powershell
-Get-FileHash .\nexus-ai-extension-v0.1.0.zip -Algorithm SHA256
+Get-FileHash .\nexus-ai-extension-v0.1.1.zip -Algorithm SHA256
 ```
 
 ---
 
 ## Step-by-Step Installation (Unpacked Mode)
 
-1. **Download the ZIP** (`nexus-ai-extension-v0.1.0.zip`) from the GitHub Release page (or build it locally via `extension/package.json`).
+1. **Download the ZIP** (`nexus-ai-extension-v0.1.1.zip`) from the GitHub Release page (or build it locally via `extension/package.json`).
 2. **Extract the ZIP** into a permanent folder on your computer (for example, `Documents\NexusAI-Extension`). Verify that `manifest.json` is directly inside the extracted folder.
 3. **Open `chrome://extensions/`** in Google Chrome (or Edge / Brave).
 4. **Enable Developer mode** using the toggle in the top-right corner of the page.
@@ -29,9 +29,9 @@ Get-FileHash .\nexus-ai-extension-v0.1.0.zip -Algorithm SHA256
 
 ---
 
-## Known Limitations (v0.1.0)
+## Known Limitations (v0.1.1)
 
-- Fresh-profile installation has been verified on the same computer; independent multi-machine installation remains unverified.
+- Independent laptop smoke testing passed for installation, Google OAuth, summarization and Job Copilot (user-reported). Broader cross-platform compatibility remains unverified.
 - Chrome Web Store publication is pending.
 - ATS alignment scores are internal heuristics for candidate preparation, not official employer ATS scores, and generated application materials require user review.
 - Restricted Chrome internal pages (`chrome://`, `edge://`, `about:`) cannot be automated, and LinkedIn job extraction depends on changing third-party DOM structures.

@@ -2,7 +2,7 @@
 
 ---
 
-## 1. GitHub Release Notes (`v0.1.0`)
+## 1. GitHub Release Notes (`v0.1.1`)
 
 ### Highlights
 - **Zero-Local-Dependency Production Extension:** Built with `VITE_BUILD_ENV=production` targeting the HTTPS US Render backend (`https://nexus-ai-backend-us.onrender.com`), with zero `localhost` references in production assets.
@@ -11,8 +11,8 @@
 - **Security & Cost Controls:** Google OAuth 2.0 + rotating JWT refresh tokens, strict per-user database isolation, Redis/in-memory rate limiting across `/auth`, `/context`, `/jobs`, `/agent`, and `/rag`, and non-blocking opt-in `GEMINI_DIAGNOSTICS_ENABLED`.
 
 ### Asset Verification
-- File: `nexus-ai-extension-v0.1.0.zip` (generated outside `extension/dist` with `manifest.json` at ZIP root)
-- Size & SHA-256: Record actual output of `(Get-Item .\nexus-ai-extension-v0.1.0.zip).Length` and `Get-FileHash .\nexus-ai-extension-v0.1.0.zip -Algorithm SHA256` at release packaging time.
+- File: `nexus-ai-extension-v0.1.1.zip` (generated outside `extension/dist` with `manifest.json` at ZIP root)
+- Size & SHA-256: Record actual output of `(Get-Item .\nexus-ai-extension-v0.1.1.zip).Length` and `Get-FileHash .\nexus-ai-extension-v0.1.1.zip -Algorithm SHA256` at release packaging time.
 
 ### Verification Scope (`v0.1.0` at commit `97d5490`)
 - **Automated Regression (Mock Mode):** `288 passed, 4 skipped` (3 live Gemini tests + 1 live Jev integration test), `0 failed`, `17 warnings` under `NEXUS_ENV=testing`, `NEXUS_TESTING=1`, `AI_PROVIDER=mock`, `DECISION_ENGINE=mock`; GitHub Actions CI #17 passed; Gitleaks 40-commit scan passed (`0` leaks, exit code `0`).

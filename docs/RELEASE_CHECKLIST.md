@@ -37,14 +37,14 @@ Follow this checklist prior to packaging and submitting Nexus AI to the Chrome W
    npm run build:prod
    Copy-Item ..\LICENSE dist\LICENSE -Force
    Copy-Item ..\THIRD_PARTY_NOTICES.md dist\THIRD_PARTY_NOTICES.md -Force
-   Compress-Archive -Path dist\* -DestinationPath ..\nexus-ai-extension-v0.1.0.zip -Force
-   Get-FileHash ..\nexus-ai-extension-v0.1.0.zip -Algorithm SHA256
+   Compress-Archive -Path dist\* -DestinationPath ..\nexus-ai-extension-v0.1.1.zip -Force
+   Get-FileHash ..\nexus-ai-extension-v0.1.1.zip -Algorithm SHA256
    ```
    *Verify production URL in bundle:*
    ```powershell
    Select-String -Path dist\assets\config-*.js -Pattern "nexus-ai-backend-us\.onrender\.com"
    ```
-   *Artifact generated:* `nexus-ai-extension-v0.1.0.zip` (at repo root, outside `extension/dist`).
+   *Artifact generated:* `nexus-ai-extension-v0.1.1.zip` (at repo root, outside `extension/dist`).
 
 4. Verify ZIP contents:
    - `manifest.json` (at root of zip)
