@@ -6,3 +6,6 @@
 
 # 2. Intentionally invalid dummy key in test_gemini_live_invalid_key_rejected()
 e1e12972233e2a62601a461d69fd2fb26a0f3bbe:backend/tests/test_gemini_provider.py:generic-api-key:181
+
+# Verified RSA public key for stable Chrome extension ID
+extension/public/manifest.json:generic-api-key:44
